@@ -18,7 +18,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from t1sim import frontend  # noqa: E402
+from t1sim import frontend, models  # noqa: E402
 
 
 class TestTheFractions(unittest.TestCase):
@@ -415,6 +415,22 @@ class TestWhatItNeeds(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"cat_surf": mock.Mock(), "t1prep": None}):
             with self.assertRaisesRegex(RuntimeError, "t1prep.unified_seg"):
                 frontend._t1prep()
+
+
+class TestTheTemplatesOfTheSegmentation(unittest.TestCase):
+    """Those of the installed T1Prep, whose names changed with 0.9.7."""
+
+    def test_a_t1prep_that_lacks_them_gets_the_download(self):
+        old = mock.Mock(UNIFIED_TEMPLATES=[f"Template_{i}_GS_6class" for i in range(5)])
+        with mock.patch.object(models, "ensure_models", return_value="/models") as ensure:
+            self.assertEqual(frontend.default_templates(old, verbose=True), "/models")
+        ensure.assert_called_once_with(verbose=True)
+
+    def test_a_t1prep_that_has_them_uses_its_own(self):
+        new = mock.Mock(UNIFIED_TEMPLATES=[f"Template_{i}_GS" for i in range(5)])
+        with mock.patch.object(models, "ensure_models") as ensure:
+            self.assertIsNone(frontend.default_templates(new))
+        ensure.assert_not_called()
 
 
 if __name__ == "__main__":
