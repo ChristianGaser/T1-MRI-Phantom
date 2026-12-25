@@ -56,7 +56,7 @@ Arguments of `ground_truth`, which `simulate` passes on:
 | `thickness` | Give the cortex this thickness in mm of the `space`: one value, or three for the mainly occipital parcels, the rest and the mainly frontal parcels (`0`: keep the cortex) |
 | `atrophy` | Atrophy of regions of an atlas: a dict, or a list of dicts, see below (`None`) |
 | `clean` | Clean the ground truth: `True`, `False`, or a dict with `vessels`, `dura`, `pve`, see [Cleaning the ground truth](cleanup.md) (`True`) |
-| `template_dir` | Folder with the templates of the segmentation (`None`: the [model files](installation.md#model-files)) |
+| `template_dir` | Folder with the templates of the segmentation (`None`: those of the installed T1Prep, see [Model files](installation.md#model-files)) |
 | `verbose` | Print the steps (`False`) |
 
 `ground_truth` alone also takes `seg`, a result of `frontend.segment(scan, deformation=True)` to start from; its space is then that of `seg`.

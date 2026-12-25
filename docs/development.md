@@ -16,7 +16,7 @@ Part of the [documentation of t1sim](../README.md#documentation).
 | `src/t1sim/kspace.py` | Movement artefacts and ringing |
 | `src/t1sim/bids.py` | Names, folders and sidecars of the outputs |
 | `src/t1sim/phantom.py` | The geometric thickness phantom and its evaluation |
-| `src/t1sim/models.py` | Download and check of the model files |
+| `src/t1sim/models.py` | Download and check of the model files, for a T1Prep before 0.9.7 |
 | `src/t1sim/_volume.py` | Smoothing, distances and morphology in mm, shared by the modules |
 | `tests/` | Tests of all modules |
 | `docs/` | Documentation of `t1sim`, its figures and the script that makes them |
@@ -34,7 +34,7 @@ Part of the [documentation of t1sim](../README.md#documentation).
 | `t1prep.unified_seg` (`segment`, `affine_registration`, `unified_templates`, `default_working_grid`, `brain_mask`, `working_grid_maps`) | T1Prep | `frontend` | Unified segmentation on the grid of the anatomy, its affine registration beforehand, brain mask, deformation |
 | `t1prep.apply_LAS` | T1Prep | `frontend` | Local intensity normalisation |
 | `t1prep.vessels` (`vessel_weight`, `blood_vessel_prior`, `protected_regions`) | T1Prep | `cleanup` | Vessel detection |
-| `t1prep.utils.TEMPLATE_PATH_T1PREP` | T1Prep | `atlas` | The folder of the atlases |
+| `t1prep.templates` (`folder`), up to T1Prep 0.9.7 `t1prep.utils.TEMPLATE_PATH_T1PREP` | T1Prep | `atlas` | The folder of the atlases |
 | `cat_surf.vol_dilate_geodesic` | cat-surf | `cleanup` | Growth through the tissue |
 | `cat_surf.vol_thickness_pbt` | cat-surf | `phantom` | Optional: a thickness measure to evaluate |
 | torch | torch | `kspace`, `anatomy` | FFT and resampling of the movement, deformations |
@@ -48,6 +48,8 @@ python -m unittest discover tests
 ```
 
 Neither the model files nor a real scan are used. The download is tested with local files through a `file://` URL, the front end with stand-ins for the denoising, the segmentation and LAS, and everything else on small made-up objects: a ball of white matter in a shell of cortex for the anatomy, the cleanup and the pipeline. In the tests of the pipeline the atlas is a file or a stand-in, and what the cleanup detects is given, so that they need no T1Prep. The tests of the dura and of the bright vessels need cat-surf, and those of the deformations and of the movement need torch.
+
+Stand-ins do not notice when T1Prep changes: T1Prep 0.9.7 renamed its shooting templates, which broke every simulation from a scan while all of these tests passed. `tests/test_t1prep_contract.py` therefore checks the installed T1Prep for the names and arguments `t1sim` uses. It segments nothing, and it is skipped where T1Prep is missing, so run the tests in an environment that has it before relying on a new T1Prep.
 
 What the real chain does to a real scan is in the measurements of the other pages. Those are not automated and not reproducible from the repository: the scans and the scripts are not part of it.
 

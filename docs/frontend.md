@@ -22,7 +22,7 @@ seg = frontend.segment("sub-01_T1w.nii.gz")
 | Argument | Meaning (default) |
 | --- | --- |
 | `t1` | The scan: a file name or a nibabel image, in any storage order. A single 3-D volume |
-| `template_dir` | Folder with the six-class shooting templates (the [model files](installation.md#model-files), downloaded on the first run) |
+| `template_dir` | Folder with the six-class shooting templates (`None`: those of the installed T1Prep, see [Model files](installation.md#model-files)) |
 | `verbose` | Print the stages of the segmentation (`False`) |
 | `deformation` | Also return the deformation to the templates, which the atlases need (`False`) |
 | `space` | Where the anatomy is made: `"scan"`, on the scan at 0.5 mm along its own axes, or `"template"`, on T1Prep's working grid in template space; see [below](#the-grid-of-the-anatomy) (`"scan"`) |
