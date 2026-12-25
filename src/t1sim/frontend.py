@@ -143,6 +143,23 @@ def _t1prep():
     return cat_surf, apply_LAS, unified_seg
 
 
+def default_templates(unified_seg, verbose: bool = False):
+    """The six-class shooting templates that belong to the installed T1Prep.
+
+    From 0.9.7 on T1Prep downloads and checks them itself, for its own
+    ``--unified-seg``; the ground truth is then made with the priors of that
+    T1Prep.  The packages before it lack them, and the files have another
+    name there (``Template_*_GS_6class``): those come from :mod:`t1sim.models`.
+
+    Returns:
+        A folder, or None for T1Prep's own template folder.
+    """
+    wanted = {f"{name}.nii.gz" for name in unified_seg.UNIFIED_TEMPLATES}
+    if wanted == set(models.MODEL_FILES):
+        return models.ensure_models(verbose=verbose)
+    return None
+
+
 def _in_storage_order(data: np.ndarray, affine: np.ndarray, stored) -> nib.Nifti1Image:
     """A volume in RAS order as an image on the grid the scan is stored on.
 
@@ -255,7 +272,7 @@ def segment(t1, template_dir=None, verbose: bool = False, deformation: bool = Fa
     Args:
         t1: The scan, a file name or a nibabel image, in any storage order.
         template_dir: Folder with the six-class shooting templates; default:
-            :func:`t1sim.models.ensure_models`, which downloads them once.
+            those of T1Prep (:func:`default_templates`), downloaded once.
         verbose: Print the stages of the segmentation.
         deformation: Also return the deformation to the templates, which
             :mod:`t1sim.atlas` needs to bring an atlas onto the grid.
@@ -307,7 +324,7 @@ def segment(t1, template_dir=None, verbose: bool = False, deformation: bool = Fa
         raise ValueError(f"space is 'scan' or 'template', not {space!r}")
     cat_surf, apply_LAS, unified_seg = _t1prep()
     if template_dir is None:
-        template_dir = models.ensure_models(verbose=verbose)
+        template_dir = default_templates(unified_seg, verbose=verbose)
 
     stored = nib.load(os.fspath(t1)) if isinstance(t1, (str, os.PathLike)) else t1
     # RAS storage order: SANLM and the estimation follow the stored lattice

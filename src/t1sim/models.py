@@ -2,10 +2,12 @@
 
 The front end segments a real scan with CAT-Surface's unified segmentation,
 whose tissue priors are a series of five shooting templates with six classes
-(GM, WM, CSF, bone, soft tissue, air).  The templates belong to T1Prep's
-source tree but are left out of its PyPI package, so t1sim fetches them
-itself, from the commit of the T1Prep repository that added them, and checks
-every file against its SHA-256.
+(GM, WM, CSF, bone, soft tissue, air).  T1Prep downloads them itself from
+0.9.7 on, and t1sim then uses those (:func:`t1sim.frontend.default_templates`).
+This module is for the T1Prep before it: there the templates belong to the
+source tree but are left out of the PyPI package, so t1sim fetches them, from
+the commit of the T1Prep repository that added them, and checks every file
+against its SHA-256.
 
 Where they go (:func:`model_dir`):
 
