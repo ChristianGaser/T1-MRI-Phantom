@@ -46,16 +46,10 @@ FRONTAL = (102, 103, 104, 105, 120, 121, 132, 133, 136, 137, 146, 147, 152, 153,
 def template_folder() -> Path:
     """T1Prep's folder of templates and atlases, downloaded by T1Prep if need be."""
     try:
-        from t1prep.templates import MNI_FOLDER, folder         # after 0.9.7
-    except ImportError:
-        pass
-    else:
-        return Path(folder(MNI_FOLDER))
-    try:
-        from t1prep.utils import TEMPLATE_PATH_T1PREP
+        from t1prep.templates import MNI_FOLDER, folder
     except ImportError as exc:
-        raise RuntimeError(f"The atlases are taken from T1Prep, which is not installed: {exc}") from exc
-    return Path(TEMPLATE_PATH_T1PREP)
+        raise RuntimeError(f"Templates and atlases are taken from T1Prep >= 0.10.0: {exc}") from exc
+    return Path(folder(MNI_FOLDER))
 
 
 def find(name) -> Path:

@@ -5,10 +5,10 @@ unified segmentation in place of SPM's:
 
 1. SANLM denoising, at the resolution of the scan (``cat_surf.vol_sanlm``);
 2. unified segmentation with the six-class shooting templates
-   (``t1prep.unified_seg.segment``, i.e. ``cat_surf.vol_unified_seg``), which
+   (``cat_surf.vol_unified_seg``, see :mod:`t1sim.unified`), which
    gives the affine to the template, the bias-corrected image, the brain mask
    and a first label map on a grid of 0.5 mm voxels;
-3. LAS, the local intensity normalisation (``t1prep.apply_LAS``), which maps
+3. LAS, the local intensity normalisation (``cat_surf.vol_las``), which maps
    the corrected brain onto the scale CSF = 1, GM = 2, WM = 3.
 
 **The grid.**  By default (``space="scan"``) that grid is the scan itself,
@@ -45,14 +45,14 @@ pull that anchor down.
 
 from __future__ import annotations
 
-import inspect
 import itertools
 import os
 
 import nibabel as nib
 import numpy as np
 
-from . import models
+from . import unified
+from ._volume import grid_voxel_size
 
 #: Order of the tissue fractions, and their values in the label map.
 TISSUES = ("CSF", "GM", "WM")
@@ -122,42 +122,6 @@ def scan_grid(image_affine, image_shape, cover_affine, cover_shape, world, voxel
     affine = base.copy()
     affine[:3, 3] = base[:3, 3] + linear @ first
     return affine, tuple(int(n) for n in last - first)
-
-
-def _t1prep():
-    """T1Prep's public unified segmentation and LAS, or an error that names what is missing."""
-    try:
-        import cat_surf
-        from t1prep import apply_LAS, unified_seg
-    except ImportError as exc:
-        raise RuntimeError(
-            "The front end of t1sim needs cat-surf >= 1.2.0 and a T1Prep with the "
-            "public modules t1prep.unified_seg and t1prep.apply_LAS (newer than "
-            f"0.9.1, or a source checkout): {exc}"
-        ) from exc
-    if "peaks" not in inspect.signature(apply_LAS).parameters:
-        raise RuntimeError(
-            "The front end of t1sim needs a T1Prep whose apply_LAS takes the tissue "
-            "peaks (apply_LAS(..., peaks=...)): newer than 0.9.1, or a source checkout."
-        )
-    return cat_surf, apply_LAS, unified_seg
-
-
-def default_templates(unified_seg, verbose: bool = False):
-    """The six-class shooting templates that belong to the installed T1Prep.
-
-    From 0.9.7 on T1Prep downloads and checks them itself, for its own
-    ``--unified-seg``; the ground truth is then made with the priors of that
-    T1Prep.  The packages before it lack them, and the files have another
-    name there (``Template_*_GS_6class``): those come from :mod:`t1sim.models`.
-
-    Returns:
-        A folder, or None for T1Prep's own template folder.
-    """
-    wanted = {f"{name}.nii.gz" for name in unified_seg.UNIFIED_TEMPLATES}
-    if wanted == set(models.MODEL_FILES):
-        return models.ensure_models(verbose=verbose)
-    return None
 
 
 def _in_storage_order(data: np.ndarray, affine: np.ndarray, stored) -> nib.Nifti1Image:
@@ -271,19 +235,16 @@ def segment(t1, template_dir=None, verbose: bool = False, deformation: bool = Fa
 
     Args:
         t1: The scan, a file name or a nibabel image, in any storage order.
-        template_dir: Folder with the six-class shooting templates; default:
-            those of T1Prep (:func:`default_templates`), downloaded once.
+        template_dir: Folder with the six-class shooting templates
+            (:data:`t1sim.unified.TEMPLATES`); default: those of T1Prep, which
+            downloads them once.
         verbose: Print the stages of the segmentation.
         deformation: Also return the deformation to the templates, which
             :mod:`t1sim.atlas` needs to bring an atlas onto the grid.
         space: ``"scan"``: the anatomy is made on the scan at 0.5 mm, along
             its own axes and in its millimetres (:func:`scan_grid`).
             ``"template"``: on T1Prep's working grid, affinely registered to
-            MNI152NLin2009cAsym.  On the grid of the scan the affine
-            registration runs before the segmentation, which needs the grid
-            in template millimetres; a T1Prep whose ``segment`` takes the
-            registration (``world``) is handed it, an older one runs it a
-            second time.
+            MNI152NLin2009cAsym.
 
     Returns:
         A dict, all volumes on the RAS-ordered grid of the anatomy (``grid``):
@@ -307,10 +268,10 @@ def segment(t1, template_dir=None, verbose: bool = False, deformation: bool = Fa
           template millimetres; ``template_grid``: ``{"shape", "affine"}``
           of T1Prep's working grid, on which images in template space are
           written;
-        - ``affine``, ``world``, ``native_mat`` and ``native_shape``: how the
-          grid relates to the scan (see ``t1prep.unified_seg.segment``);
-          ``world`` maps the millimetres of the scan to those of the
-          template;
+        - ``world``: the affine registration, from the millimetres of the
+          scan to those of the template; ``native_mat`` and
+          ``native_shape``: voxel-to-world matrix and shape of the scan in
+          RAS order;
         - ``scan``: the denoised scan as an image on its own grid, in the
           storage order of the input.  ``simulate.acquire(grid="scan")``
           writes onto that grid and takes from it what the scan shows beyond
@@ -322,89 +283,60 @@ def segment(t1, template_dir=None, verbose: bool = False, deformation: bool = Fa
     """
     if space not in SPACES:
         raise ValueError(f"space is 'scan' or 'template', not {space!r}")
-    cat_surf, apply_LAS, unified_seg = _t1prep()
-    if template_dir is None:
-        template_dir = default_templates(unified_seg, verbose=verbose)
+    cat_surf = unified.cat_surf()
 
     stored = nib.load(os.fspath(t1)) if isinstance(t1, (str, os.PathLike)) else t1
     # RAS storage order: SANLM and the estimation follow the stored lattice
     image = nib.as_closest_canonical(stored)
-    data = np.nan_to_num(np.squeeze(image.get_fdata(dtype=np.float32)))
-    if data.ndim != 3:
-        raise ValueError(f"the scan must be a single 3-D volume, not {data.shape}")
-    raw = nib.Nifti1Image(data, image.affine)
-    denoised = nib.Nifti1Image(
-        np.asarray(cat_surf.vol_sanlm(data), dtype=np.float32), image.affine)
-    scan = _in_storage_order(np.asarray(denoised.dataobj), image.affine, stored)
+    raw = np.nan_to_num(np.squeeze(image.get_fdata(dtype=np.float32)))
+    if raw.ndim != 3:
+        raise ValueError(f"the scan must be a single 3-D volume, not {raw.shape}")
+    denoised = np.asarray(cat_surf.vol_sanlm(raw), dtype=np.float32)
+    scan = _in_storage_order(denoised, image.affine, stored)
 
-    extra = {}
-    if deformation:
-        if "deformation" not in inspect.signature(unified_seg.segment).parameters:
-            raise RuntimeError(
-                "The deformation needs a T1Prep whose unified_seg.segment takes "
-                "deformation=True (newer than 0.9.2, or a source checkout).")
-        extra["deformation"] = True
-    working, template_grid = None, None
+    templates, template_mat = unified.load_templates(template_dir)
+    world, skullstripped = unified.register(raw, image.affine, templates, template_mat, verbose=verbose)
+    working_affine, working_shape = unified.working_grid(templates[0].shape, template_mat)
     if space == "scan":
-        # The grid of the scan has to be handed to T1Prep in template
-        # millimetres, which needs the registration before the segmentation
-        templates, template_mat = unified_seg.unified_templates(template_dir)
-        world, _ = unified_seg.affine_registration(data, image.affine, templates, template_mat, verbose=verbose)
-        del templates
-        cover = nib.as_closest_canonical(unified_seg.default_working_grid())
-        template_grid = {"shape": tuple(int(n) for n in cover.shape[:3]),
-                         "affine": np.asarray(cover.affine, dtype=np.float64)}
-        planned, shape = scan_grid(image.affine, data.shape, cover.affine, cover.shape, world)
-        working = nib.Nifti1Image(np.zeros(shape, dtype=np.uint8), np.asarray(world) @ planned)
-        del cover
-        if "world" in inspect.signature(unified_seg.segment).parameters:
-            extra["world"] = world
-    if working is not None:
-        extra["working_grid"] = working
-    seg = unified_seg.segment(denoised, raw, template_dir=template_dir, verbose=verbose, **extra)
-    template_affine = np.asarray(seg["grid"].affine, dtype=np.float64)
-    if space == "scan":
-        # where T1Prep put the grid: where it was asked to, unless an older
-        # T1Prep registered the scan a second time and came out elsewhere
-        affine = np.linalg.inv(np.asarray(seg["world"], dtype=np.float64)) @ template_affine
-        if np.allclose(affine, planned, atol=1e-6):
-            affine = planned
+        affine, shape = scan_grid(image.affine, raw.shape, working_affine, working_shape, world)
+        in_scan, template_affine = affine, world @ affine
     else:
-        affine = template_affine
-        template_grid = {"shape": tuple(int(n) for n in seg["grid"].shape[:3]), "affine": template_affine}
-    grid_shape = tuple(int(n) for n in seg["grid"].shape[:3])
-    mask = unified_seg.brain_mask(seg.pop("prob"))
-    _, brain, first_label = unified_seg.working_grid_maps(seg, mask)
-    if space == "scan":
-        # LAS takes its voxel size from the header: that of the scan
-        brain = nib.Nifti1Image(np.asarray(brain.dataobj), affine)
-        first_label = nib.Nifti1Image(np.asarray(first_label.dataobj), affine)
+        affine, shape = working_affine, working_shape
+        in_scan, template_affine = np.linalg.inv(world) @ affine, affine
+    data = unified.on_grid(denoised, raw, image.affine, in_scan, shape)
+    seg = unified.segment(data, template_affine, templates, template_mat, skullstripped=skullstripped,
+                          deformation=deformation, verbose=verbose)
+    del data, templates
+    mask = unified.brain_mask(seg.pop("prob"))
+    corrected = np.nan_to_num(seg["corrected"]).astype(np.float32, copy=False)
     means = tissue_means(seg["params"])
-    # Pure GM is where the mixture has it; CSF and WM are left to LAS
-    las = apply_LAS(brain, first_label, verbose=verbose, peaks=(None, means["GM"], None))
-    normalised = 3.0 * np.asarray(las.dataobj, dtype=np.float32)
+    # Pure GM is where the mixture has it; CSF and WM (0) are left to LAS, which
+    # measures its millimetres on the grid of the anatomy
+    las = cat_surf.vol_las(
+        np.where(mask, corrected, 0), np.where(mask, seg["label"], 0), tuple(grid_voxel_size(affine)),
+        peaks=(0.0, means["GM"], 0.0), hold_peaks=True, strength=1.0, verbose=int(verbose))["las"]
+    normalised = 3.0 * np.asarray(las, dtype=np.float32)
     # A brain voxel as dark as the background would get no fractions: it is CSF
     np.maximum(normalised, DARKEST, out=normalised)
     normalised[~mask] = 0.0
 
     fractions = fractions_from_label(normalised)
-    maps = {"iy": seg["iy"], "template_mat": seg["template_mat"]} if deformation else {}
+    maps = {"iy": seg["iy"], "template_mat": np.asarray(template_mat, dtype=np.float64)} if deformation else {}
     return {
         **maps,
         "label": label_from_fractions(fractions),
         "fractions": fractions,
         "normalised": normalised,
-        "corrected": np.nan_to_num(seg["corrected"]).astype(np.float32, copy=False),
+        "corrected": corrected,
         "mask": mask,
         "means": means,
-        "grid": nib.Nifti1Image(np.broadcast_to(np.uint8(0), grid_shape), affine),
+        "grid": nib.Nifti1Image(np.broadcast_to(np.uint8(0), shape), affine),
         "space": space,
         "template_affine": template_affine,
-        "template_grid": template_grid,
-        "affine": seg["affine"],
-        "world": seg["world"],
-        "native_mat": seg["native_mat"],
-        "native_shape": seg["native_shape"],
+        "template_grid": {"shape": working_shape, "affine": working_affine},
+        "world": world,
+        "native_mat": np.asarray(image.affine, dtype=np.float64),
+        "native_shape": raw.shape,
         "scan": scan,
         "params": seg["params"],
     }

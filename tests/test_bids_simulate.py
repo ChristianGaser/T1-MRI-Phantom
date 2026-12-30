@@ -650,7 +650,7 @@ class TestTheCleanedGroundTruth(unittest.TestCase):
             np.testing.assert_allclose(nib.load(files["probseg"]["GM"]).get_fdata(), truth["fractions"][..., 1],
                                        atol=0.5 / 255 + 1e-6)
             sidecar = json.loads(Path(str(files["dseg"]).replace(".nii.gz", ".json")).read_text())
-            self.assertEqual(sidecar["GroundTruthSettings"]["Cleanup"], {"vessels": 0.5, "dura": 4.0, "pve": True})
+            self.assertEqual(sidecar["GroundTruthSettings"]["Cleanup"], {"vessels": True, "dura": 4.0, "pve": True})
             self.assertEqual(sidecar["GroundTruthSettings"]["Grid"], "working")
 
     def test_a_rebuilt_cortex_is_not_cleaned(self):

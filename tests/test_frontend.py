@@ -1,24 +1,85 @@
 """The front end (:mod:`t1sim.frontend`): what t1sim adds to the segmentation.
 
-The segmentation itself is CAT-Surface's and T1Prep's and is tested there.
-Here: the decomposition of the normalised image into tissue fractions, the
-tissue intensities read from the mixture of Gaussians, and how the three
-steps are chained.
+The segmentation itself is CAT-Surface's and is tested there.  Here: the
+decomposition of the normalised image into tissue fractions, the tissue
+intensities read from the mixture of Gaussians, the grid of the anatomy, and
+how the steps are chained.
 """
 
+import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import nibabel as nib
 import numpy as np
+from scipy.ndimage import map_coordinates
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from t1sim import frontend, models  # noqa: E402
+from t1sim import frontend, unified  # noqa: E402
+
+HAVE_CAT_SURF = importlib.util.find_spec("cat_surf") is not None
+
+
+class FakeCatSurf:
+    """cat-surf without its algorithms: a filter that adds 1, a segmentation that calls all of a mask GM.
+
+    Args:
+        world: The registration it finds.
+        las: What LAS makes of a brain voxel, on its scale (WM 1).
+        brain: Function of the shape of a grid that gives the brain on it; default: everything.
+    """
+
+    def __init__(self, world=np.eye(4), las=2 / 3, brain=None):
+        self.world, self.level = np.asarray(world, dtype=float), las
+        self.brain = brain or (lambda shape: np.ones(shape, bool))
+        self.passes, self.las_call = [], None
+
+    def vol_sanlm(self, data):
+        return data + 1
+
+    def vol_bspline_sample(self, volume, grid, align_corners=True, mask_value=None):
+        """Linear instead: a ramp comes out the same, and the convention of the positions is tested."""
+        assert align_corners and mask_value == 0
+        voxels = (grid[..., ::-1].astype(float) + 1) / 2 * (np.array(volume.shape) - 1)
+        return map_coordinates(volume, np.moveaxis(voxels, -1, 0), order=1).astype(np.float32)
+
+    def vol_unified_seg(self, src, templates, mat, template_mat, **options):
+        self.passes.append(dict(options, data=src, grid=mat))
+        if options.get("affine_only"):
+            return {"params": {"affine": self.world.tolist(), "skullstripped": 1}}
+        brain = self.brain(src.shape)
+        prob = np.zeros((*src.shape, 6), np.uint8)
+        prob[brain, 0], prob[~brain, 5] = 255, 255
+        out = {"prob": prob, "label": np.where(brain, 2, 0).astype(np.float32),
+               "corrected": np.full(src.shape, 7, np.float32), "params": dict(TestTheTissueMeans.params)}
+        if options["inverse"]:
+            out["iy"] = "iy"
+        return out
+
+    def vol_las(self, image, label, voxelsize, **options):
+        self.las_call = dict(options, image=image, label=label, voxelsize=voxelsize)
+        # 0.9 outside of the brain must not survive
+        return {"las": np.where(label > 0, self.level, 0.9).astype(np.float32)}
+
+
+def templates(shape=(9, 10, 8), voxel=1.5):
+    """What ``unified.load_templates`` returns, for made-up templates in the storage order of CAT's (LAS)."""
+    affine = np.diag([-voxel, voxel, voxel, 1.0])
+    affine[:3, 3] = [voxel * (shape[0] - 1) / 2, -voxel * (shape[1] - 1) / 2, -voxel * (shape[2] - 1) / 2]
+    return [np.zeros((*shape, 6), np.float32)] * 5, affine
+
+
+def segment(scan, fake, **options):
+    """``frontend.segment`` with stand-ins for cat-surf and the templates."""
+    with mock.patch.object(unified, "cat_surf", return_value=fake), \
+            mock.patch.object(unified, "load_templates", return_value=templates()):
+        return frontend.segment(scan, **options)
 
 
 class TestTheFractions(unittest.TestCase):
@@ -70,141 +131,142 @@ class TestTheTissueMeans(unittest.TestCase):
 
 
 class TestTheChain(unittest.TestCase):
-    """SANLM, the segmentation and LAS, with all three replaced by stand-ins."""
+    """SANLM, the two passes of the segmentation and LAS."""
 
-    shape = (6, 7, 8)
+    shape = (12, 14, 10)
 
-    def run_segment(self, scan):
-        grid = nib.Nifti1Image(np.zeros(self.shape, np.float32), np.eye(4))
-        mask = np.zeros(self.shape, bool)
-        mask[1:5, 1:6, 1:7] = True
-        first_label = np.where(mask, 2.0, 0.0).astype(np.float32)
-        las = np.where(mask, 2.5 / 3, 0.9).astype(np.float32)   # 0.9 outside: must not survive
-        seg = {
-            "prob": "posteriors", "label": first_label,
-            "corrected": np.full(self.shape, 7.0, np.float32), "grid": grid,
-            "affine": np.eye(4), "world": np.eye(4), "native_mat": np.eye(4),
-            "native_shape": scan.shape[:3], "params": dict(TestTheTissueMeans.params),
-        }
-        cat_surf = mock.Mock()
-        cat_surf.vol_sanlm.side_effect = lambda data: data + 1
-        unified_seg = mock.Mock()
-        unified_seg.segment.return_value = seg
-        unified_seg.brain_mask.return_value = mask
-        unified_seg.working_grid_maps.return_value = ("affine", "brain", "first label")
-        apply_las = mock.Mock(return_value=nib.Nifti1Image(las, np.eye(4)))
-        with mock.patch.object(frontend, "_t1prep", return_value=(cat_surf, apply_las, unified_seg)):
-            out = frontend.segment(scan, template_dir="/templates", space="template")
-        return out, mask, cat_surf, apply_las, unified_seg
+    def scan(self, value=1.0):
+        affine = np.eye(4)
+        affine[:3, 3] = -(np.array(self.shape) - 1) / 2
+        return nib.Nifti1Image(np.full(self.shape, value, np.float32), affine)
+
+    @staticmethod
+    def half(shape):
+        """The brain fills the first half of the grid."""
+        brain = np.zeros(shape, bool)
+        brain[:shape[0] // 2] = True
+        return brain
 
     def test_the_label_is_the_normalised_image_inside_the_mask(self):
-        scan = nib.Nifti1Image(np.ones(self.shape, np.float32), np.eye(4))
-        out, mask, _, apply_las, _ = self.run_segment(scan)
+        out = segment(self.scan(), FakeCatSurf(las=2.5 / 3, brain=self.half), space="template")
+        mask = self.half(out["mask"].shape)
+        np.testing.assert_array_equal(out["mask"], mask)
         np.testing.assert_allclose(out["label"][mask], 2.5, atol=1e-6)
         np.testing.assert_array_equal(out["label"][~mask], 0)
         np.testing.assert_allclose(out["fractions"][mask], [[0, .5, .5]] * mask.sum(), atol=1e-6)
         self.assertEqual(out["means"]["CSF"], 30.0)
 
-    def test_las_gets_the_gm_mean_of_the_mixture_and_estimates_the_others(self):
-        scan = nib.Nifti1Image(np.ones(self.shape, np.float32), np.eye(4))
-        out, _, _, apply_las, _ = self.run_segment(scan)
-        apply_las.assert_called_once_with("brain", "first label", verbose=False,
-                                          peaks=(None, out["means"]["GM"], None))
+    def test_las_gets_the_brain_and_the_gm_mean_and_estimates_the_others(self):
+        fake = FakeCatSurf(brain=self.half)
+        out = segment(self.scan(), fake, space="template")
         self.assertEqual(out["means"]["GM"], 100.0)
+        self.assertEqual(tuple(fake.las_call["peaks"]), (0.0, 100.0, 0.0))
+        self.assertTrue(fake.las_call["hold_peaks"])
+        np.testing.assert_array_equal(fake.las_call["image"], 7 * out["mask"])
+        np.testing.assert_array_equal(fake.las_call["label"], 2 * out["mask"])
 
-    def test_the_segmentation_gets_the_denoised_and_the_raw_scan_in_ras_order(self):
-        data = np.arange(np.prod(self.shape), dtype=np.float32).reshape(self.shape)
-        flipped = nib.Nifti1Image(data, np.diag([-1.0, 1, 1, 1]))          # LAS storage
-        _, _, cat_surf, _, unified_seg = self.run_segment(flipped)
-        denoised, raw = unified_seg.segment.call_args.args
-        self.assertEqual(nib.aff2axcodes(raw.affine), ("R", "A", "S"))
-        np.testing.assert_array_equal(raw.get_fdata(), data[::-1])
-        np.testing.assert_array_equal(denoised.get_fdata(), data[::-1] + 1)
-        self.assertEqual(unified_seg.segment.call_args.kwargs["template_dir"], "/templates")
+    def test_the_first_pass_sees_the_scan_as_it_came_and_the_second_the_denoised_one(self):
+        rng = np.random.default_rng(0)
+        data = 1 + rng.random(self.shape, np.float32)
+        affine = self.scan().affine @ np.diag([-1.0, 1, 1, 1])                       # LAS storage
+        affine[0, 3] *= -1
+        fake = FakeCatSurf()
+        segment(nib.Nifti1Image(data, affine), fake, space="template")
+        first, second = fake.passes
+        np.testing.assert_array_equal(first["data"], data[::-1])
+        self.assertEqual(nib.aff2axcodes(first["grid"]), ("R", "A", "S"))
+        self.assertTrue(first["affine_only"])
+        self.assertFalse(first["sanlm"] or first["ornlm"] or second["sanlm"] or second["ornlm"])
+        self.assertGreaterEqual(float(second["data"][second["data"] > 0].min()), 2.0)        # the filter adds 1
+        # the registration and the decision of the first pass hold for the second
+        self.assertEqual(second["affine_mode"], "fixed")
+        np.testing.assert_array_equal(second["affine"], np.eye(4))
+        self.assertEqual(second["skullstripped"], 1)
 
     def test_the_denoised_scan_comes_back_on_the_grid_it_is_stored_on(self):
-        data = np.arange(np.prod(self.shape), dtype=np.float32).reshape(self.shape)
+        data = 1 + np.arange(np.prod(self.shape), dtype=np.float32).reshape(self.shape)
         stored = nib.Nifti1Image(data, np.diag([-0.8, 0.9, 1.1, 1.0]))     # LAS storage, as many scans
-        out, _, _, _, _ = self.run_segment(stored)
+        out = segment(stored, FakeCatSurf(), space="template")
         self.assertEqual(out["scan"].shape, stored.shape)
         np.testing.assert_allclose(out["scan"].affine, stored.affine)
         np.testing.assert_array_equal(np.asarray(out["scan"].dataobj), data + 1)   # the stand-in filter adds 1
         # the same for axes in another order
         swapped = nib.Nifti1Image(np.transpose(data, (1, 2, 0)),
                                   np.array([[0, 0, 0.8, 0], [0.9, 0, 0, 0], [0, 1.1, 0, 0], [0, 0, 0, 1.0]]))
-        out, _, _, _, _ = self.run_segment(swapped)
+        out = segment(swapped, FakeCatSurf(), space="template")
         self.assertEqual(out["scan"].shape, swapped.shape)
         np.testing.assert_array_equal(np.asarray(out["scan"].dataobj), np.asarray(swapped.dataobj) + 1)
 
     def test_the_deformation_is_handed_on_when_asked_for(self):
-        scan = nib.Nifti1Image(np.ones(self.shape, np.float32), np.eye(4))
-        grid = nib.Nifti1Image(np.zeros(self.shape, np.float32), np.eye(4))
-        mask = np.ones(self.shape, bool)
-        calls = {}
-
-        def segment(denoised, raw, template_dir=None, verbose=False, deformation=False):
-            calls["deformation"] = deformation
-            return {"prob": None, "label": None, "corrected": np.ones(self.shape, np.float32), "grid": grid,
-                    "affine": np.eye(4), "world": np.eye(4), "native_mat": np.eye(4), "native_shape": self.shape,
-                    "params": dict(TestTheTissueMeans.params), "iy": "iy", "template_mat": "mat"}
-
-        unified_seg = mock.Mock(segment=segment)
-        unified_seg.brain_mask.return_value = mask
-        unified_seg.working_grid_maps.return_value = (None, None, None)
-        apply_las = mock.Mock(return_value=nib.Nifti1Image(np.full(self.shape, 2 / 3, np.float32), np.eye(4)))
-        cat_surf = mock.Mock()
-        cat_surf.vol_sanlm.side_effect = lambda data: data
-        with mock.patch.object(frontend, "_t1prep", return_value=(cat_surf, apply_las, unified_seg)):
-            plain = frontend.segment(scan, template_dir="/t", space="template")
-            self.assertFalse(calls["deformation"])
-            self.assertNotIn("iy", plain)
-            out = frontend.segment(scan, template_dir="/t", deformation=True, space="template")
-        self.assertTrue(calls["deformation"])
-        self.assertEqual((out["iy"], out["template_mat"]), ("iy", "mat"))
+        self.assertNotIn("iy", segment(self.scan(), FakeCatSurf(), space="template"))
+        out = segment(self.scan(), FakeCatSurf(), deformation=True, space="template")
+        self.assertEqual(out["iy"], "iy")
+        np.testing.assert_array_equal(out["template_mat"], templates()[1])
 
     def test_a_brain_voxel_that_las_maps_to_zero_is_csf_and_no_hole(self):
-        scan = nib.Nifti1Image(np.ones(self.shape, np.float32), np.eye(4))
-        grid = nib.Nifti1Image(np.zeros(self.shape, np.float32), np.eye(4))
-        mask = np.ones(self.shape, bool)
-        mask[0] = False                                         # outside the brain
-        las = np.full(self.shape, 2 / 3, np.float32)
-        dark = (1, 1, 1)
-        las[dark] = 0.0                                         # darker than everything LAS knows
-        unified_seg = mock.Mock()
-        unified_seg.segment.return_value = {
-            "prob": None, "label": None, "corrected": np.ones(self.shape, np.float32), "grid": grid,
-            "affine": np.eye(4), "world": np.eye(4), "native_mat": np.eye(4), "native_shape": self.shape,
-            "params": dict(TestTheTissueMeans.params)}
-        unified_seg.brain_mask.return_value = mask
-        unified_seg.working_grid_maps.return_value = (None, None, None)
-        apply_las = mock.Mock(return_value=nib.Nifti1Image(las, np.eye(4)))
-        cat_surf = mock.Mock()
-        cat_surf.vol_sanlm.side_effect = lambda data: data
-        with mock.patch.object(frontend, "_t1prep", return_value=(cat_surf, apply_las, unified_seg)):
-            out = frontend.segment(scan, template_dir="/t", space="template")
-        np.testing.assert_array_equal(out["fractions"][dark], [1, 0, 0])
-        self.assertEqual(float(out["label"][dark]), 1.0)
-        self.assertGreater(float(out["normalised"][dark]), 0)
+        out = segment(self.scan(), FakeCatSurf(las=0.0, brain=self.half), space="template")
+        mask = out["mask"]
+        np.testing.assert_array_equal(np.unique(out["fractions"][mask], axis=0), [[1, 0, 0]])
+        np.testing.assert_array_equal(out["label"][mask], 1.0)
+        self.assertGreater(float(out["normalised"][mask].min()), 0)
         # outside the brain there is nothing
-        self.assertEqual(float(np.abs(out["fractions"][0]).max()), 0.0)
-        self.assertEqual(float(out["normalised"][0].max()), 0.0)
-        np.testing.assert_allclose(out["fractions"][mask].sum(-1), 1.0, atol=1e-6)
-
-    def test_a_t1prep_without_the_deformation_is_named(self):
-        scan = nib.Nifti1Image(np.ones(self.shape, np.float32), np.eye(4))
-
-        def segment(denoised, raw, template_dir=None, verbose=False):
-            return {}
-
-        unified_seg = mock.Mock(segment=segment)
-        with mock.patch.object(frontend, "_t1prep", return_value=(mock.Mock(vol_sanlm=lambda d: d), None, unified_seg)):
-            with self.assertRaisesRegex(RuntimeError, "deformation"):
-                frontend.segment(scan, template_dir="/t", deformation=True, space="template")
+        self.assertEqual(float(np.abs(out["fractions"][~mask]).max()), 0.0)
+        self.assertEqual(float(out["normalised"][~mask].max()), 0.0)
 
     def test_a_series_is_refused(self):
-        scan = nib.Nifti1Image(np.ones(self.shape + (2,), np.float32), np.eye(4))
         with self.assertRaisesRegex(ValueError, "single 3-D volume"):
-            self.run_segment(scan)
+            segment(nib.Nifti1Image(np.ones(self.shape + (2,), np.float32), np.eye(4)), FakeCatSurf())
+
+
+class TestOnTheGrid(unittest.TestCase):
+    """``unified.on_grid``: the scan on another grid."""
+
+    def setUp(self):
+        self.shape = (14, 16, 12)
+        x, y, z = np.meshgrid(*[np.arange(n) for n in self.shape], indexing="ij")
+        self.data = (10 + x + 2 * y + 3 * z).astype(np.float32)
+        self.affine = np.diag([1.0, 1.1, 0.9, 1.0])
+        self.affine[:3, 3] = [-7, -8, -5]
+        angle = 0.2                                                                    # an oblique grid
+        self.grid = np.array([[0.5 * np.cos(angle), -0.5 * np.sin(angle), 0, -3],
+                              [0.5 * np.sin(angle), 0.5 * np.cos(angle), 0, -4], [0, 0, 0.5, -3], [0, 0, 0, 1]])
+
+    def expected(self, shape):
+        at = np.stack(np.meshgrid(*[np.arange(n) for n in shape], np.ones(1), indexing="ij"), -1)[..., 0, :]
+        x, y, z, _ = np.moveaxis(at @ (np.linalg.inv(self.affine) @ self.grid).T, -1, 0)
+        return 10 + x + 2 * y + 3 * z
+
+    def test_it_samples_where_the_matrices_point(self):
+        with mock.patch.object(unified, "cat_surf", return_value=FakeCatSurf()):
+            out = unified.on_grid(self.data, self.data, self.affine, self.grid, (9, 10, 8))
+        np.testing.assert_allclose(out, self.expected((9, 10, 8)), atol=1e-3)
+
+    @unittest.skipUnless(HAVE_CAT_SURF, "needs cat-surf")
+    def test_so_does_the_spline_of_cat_surf(self):
+        out = unified.on_grid(self.data, self.data, self.affine, self.grid, (9, 10, 8))
+        # a quadratic spline reproduces a ramp away from the border of the volume
+        np.testing.assert_allclose(out[3:-3, 3:-3, 3:-3], self.expected((9, 10, 8))[3:-3, 3:-3, 3:-3], atol=0.05)
+
+    def test_voxels_without_data_in_the_scan_have_none(self):
+        raw = self.data.copy()
+        raw[:, :, :6] = 0
+        with mock.patch.object(unified, "cat_surf", return_value=FakeCatSurf()):
+            out = unified.on_grid(self.data, raw, self.affine, self.affine, self.shape)     # the same grid
+        np.testing.assert_array_equal(out > 0, raw > 0)
+
+
+class TestTheBrain(unittest.TestCase):
+    def test_the_largest_component_with_its_cavities_filled(self):
+        brain = np.zeros((30, 30, 30))
+        brain[5:20, 5:20, 5:20] = 1
+        expected = brain.astype(bool)
+        brain[10:14, 10:14, 10:14] = 0                                                # a cavity
+        brain[25:28, 25:28, 25:28] = 1                                                # an island
+        prob = np.zeros((30, 30, 30, 6), np.uint8)
+        prob[..., 0], prob[..., 1], prob[..., 5] = 100 * brain, 40 * brain, 255 - 140 * brain
+        np.testing.assert_array_equal(unified.brain_mask(prob), expected)
+        with self.assertRaisesRegex(RuntimeError, "no brain"):
+            unified.brain_mask(np.zeros((4, 4, 4, 6), np.uint8))
 
 
 class TestTheGridOfTheScan(unittest.TestCase):
@@ -271,75 +333,30 @@ class TestTheGridOfTheScan(unittest.TestCase):
         self.assertGreaterEqual(float(inside.min()), frontend.MARGIN - 1.5)
         self.assertLessEqual(float((inside - (np.array(fine_shape) - 1)).max()), -(frontend.MARGIN - 1.5))
 
-    def t1prep(self, world, cover_affine, cover_size):
-        """A T1Prep that segments nothing, and what its unified segmentation was given."""
-        calls = {}
-
-        def segment(denoised, raw, template_dir=None, verbose=False, working_grid=None, world=None):
-            calls["grid"], calls["world"] = working_grid, world
-            n = working_grid.shape
-            return {"prob": None, "label": np.zeros(n, np.float32), "corrected": np.ones(n, np.float32),
-                    "grid": working_grid, "affine": np.eye(4), "world": world, "native_mat": raw.affine,
-                    "native_shape": raw.shape, "params": dict(TestTheTissueMeans.params)}
-
-        unified_seg = mock.Mock(segment=segment)
-        unified_seg.unified_templates.return_value = ("templates", np.eye(4))
-        unified_seg.affine_registration.return_value = (world, {})
-        unified_seg.default_working_grid.return_value = nib.Nifti1Image(
-            np.zeros(cover_size, np.uint8), cover_affine)
-        unified_seg.brain_mask.side_effect = lambda prob: np.ones(calls["grid"].shape, bool)
-        unified_seg.working_grid_maps.side_effect = lambda seg, mask: (
-            None, nib.Nifti1Image(np.ones(seg["grid"].shape, np.float32), seg["grid"].affine),
-            nib.Nifti1Image(np.ones(seg["grid"].shape, np.float32), seg["grid"].affine))
-        apply_las = mock.Mock(side_effect=lambda brain, label, verbose=False, peaks=None: nib.Nifti1Image(
-            np.full(brain.shape, 2 / 3, np.float32), brain.affine))
-        cat_surf = mock.Mock()
-        cat_surf.vol_sanlm.side_effect = lambda data: data
-        return (cat_surf, apply_las, unified_seg), calls
-
     def test_the_front_end_makes_the_anatomy_on_it(self):
         shape = (12, 14, 10)
-        stored = nib.Nifti1Image(np.ones(shape, np.float32), np.diag([1.0, 1.0, 1.0, 1.0]))
+        affine = np.eye(4)
+        affine[:3, 3] = -(np.array(shape) - 1) / 2
+        stored = nib.Nifti1Image(np.ones(shape, np.float32), affine)
         world = np.diag([1.1, 1.1, 1.1, 1.0])
-        cover_affine, cover_size = self.cover(size=(80, 80, 80))
-        modules, calls = self.t1prep(world, cover_affine, cover_size)
-        _, apply_las, unified_seg = modules
-        with mock.patch.object(frontend, "_t1prep", return_value=modules):
-            out = frontend.segment(stored, template_dir="/t")
-        planned, _ = frontend.scan_grid(stored.affine, shape, cover_affine, cover_size, world)
+        fake = FakeCatSurf(world)
+        out = segment(stored, fake)
+        cover_affine, cover_shape = unified.working_grid(templates()[0][0].shape, templates()[1])
+        planned, planned_shape = frontend.scan_grid(stored.affine, shape, cover_affine, cover_shape, world)
         self.assertEqual(out["space"], "scan")
-        self.assertEqual(out["grid"].shape, (24, 28, 20))
+        self.assertEqual(out["grid"].shape, planned_shape)
         np.testing.assert_allclose(out["grid"].affine, planned)
-        # T1Prep got the same grid in template millimetres, and the front end says so
-        np.testing.assert_allclose(calls["grid"].affine, world @ planned)
+        # the segmentation got the same grid in the millimetres of the template, and the front end says so
+        np.testing.assert_allclose(fake.passes[1]["grid"], world @ planned)
         np.testing.assert_allclose(out["template_affine"], world @ planned)
-        self.assertEqual(out["template_grid"]["shape"], cover_size)
-        # the registration is run once and handed on
-        self.assertEqual(unified_seg.affine_registration.call_count, 1)
-        np.testing.assert_array_equal(calls["world"], world)
+        self.assertEqual(out["template_grid"]["shape"], cover_shape)
+        # the registration is run once
+        self.assertEqual(len(fake.passes), 2)
         # LAS measured its millimetres on the scan: voxels of 0.5 mm
-        brain = apply_las.call_args.args[0]
-        np.testing.assert_allclose(brain.header.get_zooms()[:3], (0.5, 0.5, 0.5))
+        np.testing.assert_allclose(fake.las_call["voxelsize"], (0.5, 0.5, 0.5))
         np.testing.assert_allclose(out["fractions"][..., 1], 1.0, atol=1e-6)          # LAS said 2: grey matter
         with self.assertRaises(ValueError):
-            frontend.segment(stored, template_dir="/t", space="mni")
-
-        # a T1Prep that cannot take the registration registers the scan again, here a little elsewhere
-        moved = world.copy()
-        moved[0, 3] += 0.2
-        segment = unified_seg.segment
-
-        def older(denoised, raw, template_dir=None, verbose=False, working_grid=None):
-            seg = segment(denoised, raw, template_dir, verbose, working_grid)
-            seg["world"] = moved
-            return seg
-
-        unified_seg.segment = older
-        with mock.patch.object(frontend, "_t1prep", return_value=modules):
-            out = frontend.segment(stored, template_dir="/t")
-        # the grid is then where T1Prep really put it in the scan, not where it was planned
-        np.testing.assert_allclose(out["grid"].affine, np.linalg.inv(moved) @ world @ planned)
-        self.assertGreater(float(np.abs(out["grid"].affine - planned).max()), 0.1)
+            segment(stored, fake, space="mni")
 
     def test_a_scan_stored_in_another_order(self):
         # 0.75 mm, stored P, I, L, a scanner code: the grid follows RAS, the scan keeps its order and code
@@ -350,20 +367,14 @@ class TestTheGridOfTheScan(unittest.TestCase):
         stored.header.set_sform(affine, code=1)
         stored.header.set_qform(affine, code=1)
         world = np.diag([1.1, 1.1, 1.1, 1.0])
-        cover_affine, cover_size = self.cover(size=(80, 80, 80))
-        modules, _ = self.t1prep(world, cover_affine, cover_size)
-        with mock.patch.object(frontend, "_t1prep", return_value=modules):
-            out = frontend.segment(stored, template_dir="/t")
+        out = segment(stored, FakeCatSurf(world))
         canonical = nib.as_closest_canonical(stored)
-        planned, planned_shape = frontend.scan_grid(canonical.affine, canonical.shape, cover_affine, cover_size,
-                                                    world)
+        cover = unified.working_grid(templates()[0][0].shape, templates()[1])
+        planned, planned_shape = frontend.scan_grid(canonical.affine, canonical.shape, *cover, world)
         self.assertEqual(out["grid"].shape, planned_shape)
         np.testing.assert_allclose(out["grid"].affine, planned)
         self.assertTrue(np.all(np.diag(out["grid"].affine)[:3] > 0))          # RAS
-        # the first fine voxel fills the first corner of the field of view, two thirds of a scan voxel
-        corner = canonical.affine @ np.array([-0.5, -0.5, -0.5, 1.0])
-        np.testing.assert_allclose(planned @ np.array([-0.5, -0.5, -0.5, 1.0]), corner, atol=1e-9)
-        np.testing.assert_array_equal(np.asarray(out["scan"].dataobj), data)
+        np.testing.assert_array_equal(np.asarray(out["scan"].dataobj), data + 1)     # the stand-in filter adds 1
         np.testing.assert_allclose(out["scan"].affine, affine)
         self.assertEqual(int(out["scan"].header["sform_code"]), 1)
 
@@ -392,45 +403,32 @@ class TestTheScanInItsStorageOrder(unittest.TestCase):
 
 
 class TestWhatItNeeds(unittest.TestCase):
-    def modules(self, apply_las):
-        t1prep = mock.Mock(apply_LAS=apply_las, unified_seg=mock.Mock())
-        return mock.patch.dict(sys.modules, {"cat_surf": mock.Mock(), "t1prep": t1prep})
+    def test_a_missing_or_old_cat_surf_is_named(self):
+        for module in (None, mock.Mock(spec=["__version__"], __version__="1.2.0")):
+            with mock.patch.dict(sys.modules, {"cat_surf": module}), \
+                    self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.10"):
+                unified.cat_surf()
 
-    def test_a_t1prep_whose_las_takes_no_peaks_is_named(self):
-        def apply_las(t1, label, verbose=False):
-            return None
+    def test_templates_from_a_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(FileNotFoundError, "Template_0_GS"):
+                unified.load_templates(folder)
+            for name in unified.TEMPLATES:
+                nib.save(nib.Nifti1Image(np.ones((3, 4, 5, 6), np.float32), np.eye(4)), Path(folder, name))
+            loaded, affine = unified.load_templates(folder)
+            self.assertEqual([t.shape for t in loaded], [(3, 4, 5, 6)] * 5)
+            np.testing.assert_array_equal(affine, np.eye(4))
+            # CAT12's own hold GM, WM and the background
+            nib.save(nib.Nifti1Image(np.ones((3, 4, 5, 3), np.float32), np.eye(4)), Path(folder, unified.TEMPLATES[2]))
+            with self.assertRaisesRegex(ValueError, "six classes"):
+                unified.load_templates(folder)
 
-        with self.modules(apply_las):
-            with self.assertRaisesRegex(RuntimeError, "peaks"):
-                frontend._t1prep()
-
-    def test_one_that_does_is_taken(self):
-        def apply_las(t1, label, verbose=False, peaks=None):
-            return None
-
-        with self.modules(apply_las):
-            self.assertIs(frontend._t1prep()[1], apply_las)
-
-    def test_no_t1prep_at_all_is_named(self):
-        with mock.patch.dict(sys.modules, {"cat_surf": mock.Mock(), "t1prep": None}):
-            with self.assertRaisesRegex(RuntimeError, "t1prep.unified_seg"):
-                frontend._t1prep()
-
-
-class TestTheTemplatesOfTheSegmentation(unittest.TestCase):
-    """Those of the installed T1Prep, whose names changed with 0.9.7."""
-
-    def test_a_t1prep_that_lacks_them_gets_the_download(self):
-        old = mock.Mock(UNIFIED_TEMPLATES=[f"Template_{i}_GS_6class" for i in range(5)])
-        with mock.patch.object(models, "ensure_models", return_value="/models") as ensure:
-            self.assertEqual(frontend.default_templates(old, verbose=True), "/models")
-        ensure.assert_called_once_with(verbose=True)
-
-    def test_a_t1prep_that_has_them_uses_its_own(self):
-        new = mock.Mock(UNIFIED_TEMPLATES=[f"Template_{i}_GS" for i in range(5)])
-        with mock.patch.object(models, "ensure_models") as ensure:
-            self.assertIsNone(frontend.default_templates(new))
-        ensure.assert_not_called()
+    def test_the_working_grid_spans_the_corners_of_the_templates(self):
+        affine = np.array([[-1.5, 0, 0, 84], [0, 1.5, 0, -120], [0, 0, 1.5, -72], [0, 0, 0, 1]])
+        grid, shape = unified.working_grid((113, 137, 113, 6), affine)
+        self.assertEqual(shape, (339, 411, 339))
+        np.testing.assert_allclose(grid[:3, 3], [-84, -120, -72])
+        np.testing.assert_allclose(grid[:3, :3] @ (np.array(shape) - 1) + grid[:3, 3], [84, 84, 96])
 
 
 if __name__ == "__main__":

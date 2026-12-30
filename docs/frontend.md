@@ -22,12 +22,12 @@ seg = frontend.segment("sub-01_T1w.nii.gz")
 | Argument | Meaning (default) |
 | --- | --- |
 | `t1` | The scan: a file name or a nibabel image, in any storage order. A single 3-D volume |
-| `template_dir` | Folder with the six-class shooting templates (`None`: those of the installed T1Prep, see [Model files](installation.md#model-files)) |
+| `template_dir` | Folder with the six-class shooting templates (`None`: those of the installed T1Prep, see [Templates and atlases](installation.md#templates-and-atlases)) |
 | `verbose` | Print the stages of the segmentation (`False`) |
 | `deformation` | Also return the deformation to the templates, which the atlases need (`False`) |
 | `space` | Where the anatomy is made: `"scan"`, on the scan at 0.5 mm along its own axes, or `"template"`, on T1Prep's working grid in template space; see [below](#the-grid-of-the-anatomy) (`"scan"`) |
 
-A run takes about 90 s on an M2 MacBook Air for a 0.75 mm scan, in either space: 21 s for the denoising, 59 s for the segmentation and 8 s for LAS on the working grid. On the grid of the scan the affine registration has to run before the segmentation, which is handed the grid in template millimetres; a T1Prep whose `unified_seg.segment` takes the registration (`world`, newer than 0.9.3) runs it once, an older one twice, which costs 20 s more. Both give the same result to the last bit. The deformation costs no extra time.
+A run takes about 90 s on an M2 MacBook Air for a 0.75 mm scan, in either space: 21 s for the denoising, 59 s for the segmentation and 8 s for LAS on the working grid. The deformation costs no extra time.
 
 ## What is returned
 
@@ -48,7 +48,6 @@ A dict. All volumes lie on the [grid of the anatomy](#the-grid-of-the-anatomy) a
 | `template_affine` | 4 x 4 | The voxel-to-world matrix of the grid in template millimetres, through which priors and atlases of the template space are placed |
 | `template_grid` | dict | `shape` and `affine` of T1Prep's working grid in template space, onto which `simulate.acquire(grid="working")` writes |
 | `world` | 4 x 4 | The affine registration: scan millimetres to template millimetres |
-| `affine` | 4 x 4 | The same registration in the normalised coordinates T1Prep resamples with (`t1prep.unified_seg.grid_affine`) |
 | `native_mat`, `native_shape` | 4 x 4, tuple | Voxel-to-world matrix and shape of the scan in RAS order |
 | `scan` | nibabel image | The denoised scan on its own grid, in the storage order of the input: the grid `simulate.acquire` writes on by default, and what it takes from the scan beyond the grid of the anatomy |
 | `params` | dict | Everything the segmentation estimated: the mixture of Gaussians, the bias field, volumes, timings |
@@ -69,9 +68,9 @@ i, j, k, _ = np.linalg.inv(seg["native_mat"]) @ in_scan_mm @ [x, y, z, 1]   # vo
 ## How the fractions are made
 
 1. **Denoising.** The scan is filtered with SANLM (`cat_surf.vol_sanlm`) at its own resolution, before anything is resampled. After resampling the noise is no longer white, and the filter removes little of it.
-2. **Unified segmentation.** `t1prep.unified_seg.segment` runs CAT-Surface's implementation of SPM's unified segmentation (`cat_surf.vol_unified_seg`). It registers the scan affinely to the template, estimates the bias field and describes the intensities by a mixture of Gaussians. Its tissue priors are shooting templates with six classes (GM, WM, CSF, bone, soft tissue, air), deformed onto the scan by geodesic shooting. It gives the bias-corrected scan on the [grid of the anatomy](#the-grid-of-the-anatomy), a first label map and the posteriors of the classes.
+2. **Unified segmentation.** `t1sim.unified` runs CAT-Surface's implementation of SPM's unified segmentation (`cat_surf.vol_unified_seg`) with the setting of T1Prep's `--unified-seg`. It registers the scan affinely to the template, estimates the bias field and describes the intensities by a mixture of Gaussians. Its tissue priors are shooting templates with six classes (GM, WM, CSF, bone, soft tissue, air), deformed onto the scan by geodesic shooting. It gives the bias-corrected scan on the [grid of the anatomy](#the-grid-of-the-anatomy), a first label map and the posteriors of the classes.
 3. **Brain mask.** The brain is where the posteriors of GM, WM and CSF together reach 0.5: the largest connected component, with its cavities filled.
-4. **LAS.** `t1prep.apply_LAS`, the local adaptive segmentation known from CAT12, maps the brain onto the scale CSF = 1, GM = 2, WM = 3. A global step puts the tissues at these values; a local step follows each tissue with a smooth field of its own and removes what is left of intensity differences within it. The result is the label map.
+4. **LAS.** `cat_surf.vol_las`, the local adaptive segmentation known from CAT12, maps the brain onto the scale CSF = 1, GM = 2, WM = 3. A global step puts the tissues at these values; a local step follows each tissue with a smooth field of its own and removes what is left of intensity differences within it. The result is the label map.
 5. **Decomposition.** `frontend.fractions_from_label` reads a label between two tissues as their linear mixture: 2.5 is half GM and half WM. A brain voxel darker than CSF is CSF, and one brighter than WM is WM, up to a third brighter. From 4 on, a voxel has no fractions and no label: it is no brain tissue, and the simulated image keeps the scan there. These are the cores of the brightest vessels, 0.0 ml on a scan with few vessels and 3.3 ml on one with many; the [cleanup](cleanup.md) makes them CSF in the ground truth.
 
 No second segmentation takes part: the fractions are a function of the intensities of the scan and of nothing else. That is also their limit. A structure is what its intensity says: the deep grey nuclei, brighter than cortex, are mixtures of GM and WM, and whatever is as bright as grey matter is grey matter until the cleanup corrects it.
@@ -82,7 +81,7 @@ Two intensities decide what the simulated image will look like. Both are read fr
 
 **The tissue intensities for the synthesis** (`seg["means"]`, from `frontend.tissue_means`). For GM and WM this is the mean of their Gaussians, weighted by the mixing proportions. For CSF it is its darkest Gaussian: the segmentation describes CSF by two Gaussians, and the brighter one regularly covers GM.
 
-**The intensity of pure GM in LAS.** `frontend.segment` hands LAS the GM mean of the mixture (`apply_LAS(..., peaks=(None, gm, None))`). A voxel as bright as that mean gets the label 2, and the synthesis later renders the label 2 at that same intensity, so the simulated image stays a re-rendering of the scan. CSF and WM keep the estimates LAS makes itself.
+**The intensity of pure GM in LAS.** `frontend.segment` hands LAS the GM mean of the mixture (`cat_surf.vol_las(..., peaks=(0, gm, 0))`). A voxel as bright as that mean gets the label 2, and the synthesis later renders the label 2 at that same intensity, so the simulated image stays a re-rendering of the scan. CSF and WM keep the estimates LAS makes itself.
 
 Left to its own estimate, LAS put pure GM lower: at 358 instead of 380 on the scan of the [comparison with the MATLAB tools](matlab-agreement.md#the-intensity-of-pure-gm), which is 6%. That moved the GM/WM boundary of the label by 0.14 mm and made WM 7% larger.
 
@@ -92,7 +91,7 @@ The anatomy, everything `t1sim` makes and changes, lies on a grid of 0.5 mm voxe
 
 | | `space="scan"` (default) | `space="template"` |
 | --- | --- | --- |
-| Grid | The scan, cut into voxels of 0.5 mm along its own axes | T1Prep's working grid (`t1prep.unified_seg.default_working_grid()`) |
+| Grid | The scan, cut into voxels of 0.5 mm along its own axes | T1Prep's working grid (`t1sim.unified.working_grid`) |
 | Millimetres | Those of the scan: the head has the size of the subject | Those of MNI152NLin2009cAsym, reached by an affine registration: the head has the size of the template |
 | Extent | The part of the field of view of the scan that the working grid covers, 2 mm more at every side; on a 0.75 mm scan 312 x 428 x 420 voxels | 339 x 411 x 339 voxels from (-84, -120, -72) mm |
 | Back onto the grid of the scan | Along its own axes: a scan voxel of 1 mm is two by two by two voxels of the anatomy | Through the registration, at an angle |

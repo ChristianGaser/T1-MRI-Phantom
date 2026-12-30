@@ -12,17 +12,15 @@ what a segmentation has to learn and what a validation has to test: a
 synthesis whose label describes every structure of its own image poses a
 problem that is solved by reading the intensity.
 
-**Blood vessels** come from two sources.  T1Prep's detection
-(``t1prep.vessels``), its port of CAT12's, admits a voxel that is bright, has
-CSF around it, lies away from the white matter body and where a prior built
-from MRA scans allows it.  It is careful not to touch thin gyral white
-matter, and on a scan full of bright vessels it found a fifth of the voxels that
-are clearly brighter than white matter.  Those are added directly: LAS brings
-white matter to 3 everywhere, so a voxel well above that is no brain tissue.
-Voxels above :data:`HYPER_SEED` are taken, together with the voxels above
-:data:`HYPER_GROW` that are connected to them, outside the white matter
-body.  Measured on that scan and on a scan without visible vessels, the
-seeds are 6.3 ml against 0.05 ml.
+**Blood vessels** come from two sources.  CAT-Surface's detection
+(``cat_surf.vol_vessels``), the one T1Prep uses, tells a vessel by an atlas
+of angiograms, by the way from it to the white matter through the tissue, and
+by its brightness.  What it leaves of a scan full of bright vessels is added
+directly: LAS brings white matter to 3 everywhere, so a voxel well above that
+is no brain tissue.  Voxels above :data:`HYPER_SEED` are taken, together with
+the voxels above :data:`HYPER_GROW` that are connected to them, outside the
+white matter body.  Measured on that scan and on a scan without visible
+vessels, the seeds are 6.3 ml against 0.05 ml.
 
 The brightest of these voxels have no label at all.  From an intensity of 4
 on, the decomposition of the front end gives a brain voxel neither tissue nor
@@ -64,6 +62,8 @@ _CSF, _GM, _WM = 0, 1, 2
 #: brain is a vessel, and above which a voxel connected to such a one is.
 HYPER_SEED = 3.5
 HYPER_GROW = 3.2
+#: How often there is a vessel at a place: the map of T1Prep's templates.
+VESSEL_ATLAS = "cat_angiogram"
 #: Intensity from which on the front end gives a voxel no label and no fractions.
 NO_LABEL = 4.0
 
@@ -73,8 +73,8 @@ def _in(regions_on_grid: np.ndarray, numbers) -> np.ndarray:
 
 
 def detect(label: np.ndarray, normalised: np.ndarray, grid_affine: np.ndarray,
-           regions_on_grid: np.ndarray, vessels: float = 0.5, dura: float = 4.0,
-           pve: bool = True, template_affine: np.ndarray = None) -> dict:
+           regions_on_grid: np.ndarray, vessels: bool = True, dura: float = 4.0,
+           pve: bool = True, vessel_atlas: np.ndarray = None) -> dict:
     """Find vessels, dura and periventricular partial volume in a label map.
 
     Args:
@@ -86,50 +86,40 @@ def detect(label: np.ndarray, normalised: np.ndarray, grid_affine: np.ndarray,
             millimetres are those of the lengths below.
         regions_on_grid: (X, Y, Z) Neuromorphometrics atlas on the grid
             (``atlas.to_grid("Neuromorphometrics", iy, template_mat)``).
-        vessels: Strength of the vessel detection in 0..1; 0 switches it off.
-            A voxel is a vessel where T1Prep's vessel weight exceeds
-            ``1 - vessels``, or where it is clearly brighter than white
-            matter (see the module notes).
+        vessels: Detect the vessels (see the module notes).  A number, the
+            strength this used to be, is taken as well: 0 switches the
+            detection off, and every other value has the same effect.
         dura: Length in mm of the path through the tissue beyond which grey
             matter is dura; 0 switches it off.  Lower removes more.
         pve: Detect the periventricular partial volume.
-        template_affine: Voxel-to-world matrix of the grid in template
-            millimetres, through which T1Prep's priors of the vessel
-            detection are brought onto it; default: *grid_affine*, for a grid
-            in template space.
+        vessel_atlas: (X, Y, Z) map :data:`VESSEL_ATLAS` on the grid
+            (``atlas.to_grid(VESSEL_ATLAS, iy, template_mat, order=1)``);
+            needed for *vessels*.
 
     Returns:
         ``{"vessels": ..., "dura": ..., "pve": ...}``, boolean masks.
     """
-    if not 0 <= vessels <= 1:
-        raise ValueError("vessels must lie in 0..1")
+    if vessels and vessel_atlas is None:
+        raise ValueError("the detection of vessels needs their atlas on the grid (vessel_atlas)")
     if dura < 0:
         raise ValueError("dura is a length in mm and cannot be negative")
     vx = grid_voxel_size(grid_affine)
-    priors_affine = grid_affine if template_affine is None else template_affine
     shape = label.shape
     found = {name: np.zeros(shape, dtype=bool) for name in ("vessels", "dura", "pve")}
     box = bounding_box(label > 0.5, int(np.ceil(4 / vx.min())))
     lab = label[box]
     regions = regions_on_grid[box]
 
-    if vessels > 0:
-        from t1prep import vessels as t1prep_vessels
-
-        weight = t1prep_vessels.vessel_weight(
-            np.ascontiguousarray(normalised, dtype=np.float32) / 3.0,
-            np.ascontiguousarray(label, dtype=np.float32), tuple(float(v) for v in vx),
-            bv_prior=t1prep_vessels.blood_vessel_prior(priors_affine, shape),
-            protect=t1prep_vessels.protected_regions(priors_affine, shape))
+    if vessels:
         import cat_surf
 
         norm = normalised[box]
+        by_atlas, _ = cat_surf.vol_vessels(norm / 3, lab, vessel_atlas[box], tuple(float(v) for v in vx))
         body = erode(lab >= 2.5, 1.5, vx)                # hyperintense white matter is no vessel
         # the image is 0 outside the brain, so every bright voxel is one of the brain
         seeds = (norm > HYPER_SEED) & ~body
         bright = cat_surf.vol_dilate_geodesic(seeds, region=(norm > HYPER_GROW) & ~body, iterations=4)
-        found["vessels"] = weight > 1 - vessels
-        found["vessels"][box] |= np.asarray(bright, dtype=bool)
+        found["vessels"][box] = (np.asarray(by_atlas) > 0) | np.asarray(bright, dtype=bool)
         # A vessel the label already calls CSF needs no correction.  One that
         # is too bright to have a label does: it is a hole in the ground truth.
         found["vessels"] &= (label > 1.5) | (normalised >= NO_LABEL)
@@ -201,7 +191,12 @@ def apply(fractions: np.ndarray, label: np.ndarray, to_csf: np.ndarray = None,
     return fractions, label
 
 
-def clean(seg: dict, vessels: float = 0.5, dura: float = 4.0, pve: bool = True,
+def vessel_atlas_on(seg: dict) -> np.ndarray:
+    """The atlas of the vessel detection on the grid of *seg* (a result of ``frontend.segment``)."""
+    return atlas.to_grid(VESSEL_ATLAS, seg["iy"], seg["template_mat"], order=1)
+
+
+def clean(seg: dict, vessels: bool = True, dura: float = 4.0, pve: bool = True,
           fractions: np.ndarray = None, label: np.ndarray = None) -> dict:
     """Detect and correct in one step.
 
@@ -224,7 +219,7 @@ def clean(seg: dict, vessels: float = 0.5, dura: float = 4.0, pve: bool = True,
     affine = seg["grid"].affine
     regions_on_grid = atlas.to_grid("Neuromorphometrics", seg["iy"], seg["template_mat"])
     masks = detect(label, seg["normalised"], affine, regions_on_grid, vessels, dura, pve,
-                   template_affine=seg.get("template_affine"))
+                   vessel_atlas=vessel_atlas_on(seg) if vessels else None)
     new_fractions, new_label = apply(fractions, label, masks["vessels"] | masks["dura"], masks["pve"],
                                      means=seg["means"])
     voxel_ml = float(np.prod(grid_voxel_size(affine))) / 1000

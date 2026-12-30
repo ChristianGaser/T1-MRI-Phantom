@@ -16,19 +16,17 @@ dependencies = [
     "numpy",
     "scipy",
     "nibabel",
-    "requests",
 ]
 
 [project.optional-dependencies]
 frontend = [
-    "cat-surf>=1.2.0",
-    "T1Prep>=0.9.4",
+    "cat-surf>=1.2.10",
+    "T1Prep>=0.10.0",
     "torch",
 ]
 
 [project.scripts]
 t1sim = "t1sim.simulate:main"
-t1sim-download-models = "t1sim.models:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

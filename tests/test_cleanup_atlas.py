@@ -146,17 +146,14 @@ class TestBrightVessels(unittest.TestCase):
         normalised[self.core] = 4.5
         label[self.core] = 0                        # and from 4 on there is no label
         self.label, self.normalised = label, normalised
-        # T1Prep's own detection finds nothing here: only the rule of the brightness is tested
-        fake = mock.MagicMock()
-        fake.vessel_weight.return_value = np.zeros(label.shape, np.float32)
-        self.t1prep_vessels = fake
-        package = mock.MagicMock(vessels=fake)
-        patcher = mock.patch.dict(sys.modules, {"t1prep": package, "t1prep.vessels": fake})
-        patcher.start()
+        # cat-surf's own detection finds nothing here: only the rule of the brightness is tested
+        patcher = mock.patch("cat_surf.vol_vessels", side_effect=lambda image, *args: (
+            np.zeros(image.shape, np.uint8), {"ml": 0.0, "wm_ml": 0.0}))
+        self.vol_vessels = patcher.start()
         self.addCleanup(patcher.stop)
 
     def detect(self, **kwargs):
-        options = dict(vessels=0.5, dura=0, pve=False)
+        options = dict(vessels=True, dura=0, pve=False, vessel_atlas=np.zeros(self.label.shape, np.float32))
         options.update(kwargs)
         return cleanup.detect(self.label, self.normalised, AFFINE, np.zeros(self.label.shape, np.uint8),
                               **options)["vessels"]
@@ -179,20 +176,19 @@ class TestBrightVessels(unittest.TestCase):
     def test_it_can_be_switched_off(self):
         self.assertEqual(int(self.detect(vessels=0).sum()), 0)
 
-    def test_the_priors_lie_in_template_space_and_the_lengths_in_that_of_the_grid(self):
-        fake = self.t1prep_vessels
-        for template_affine, priors in ((None, AFFINE), (np.diag([0.55, 0.55, 0.55, 1.0]), None)):
-            with self.subTest(template_affine=template_affine is not None):
-                fake.reset_mock()
-                self.detect(template_affine=template_affine)
-                expected = template_affine if priors is None else priors
-                for prior in (fake.blood_vessel_prior, fake.protected_regions):
-                    affine, shape = prior.call_args.args
-                    np.testing.assert_array_equal(affine, expected)
-                    self.assertEqual(tuple(shape), self.label.shape)
-                # the voxel size of the detection is that of the grid, not of the template
-                voxel = fake.vessel_weight.call_args.args[2]
-                np.testing.assert_allclose(voxel, np.sqrt((AFFINE[:3, :3] ** 2).sum(0)))
+    def test_what_the_detection_of_cat_surf_gets_and_finds(self):
+        vein = self.label == 2                              # what it finds in the cortex is taken as it is
+        self.vol_vessels.side_effect = lambda image, label, vessels, voxel: (
+            (label == 2).astype(np.uint8), {})
+        found = self.detect()
+        self.assertTrue(found[vein].all())
+        image, label, _, voxel = self.vol_vessels.call_args.args
+        self.assertAlmostEqual(float(np.median(image[label == 3])), 1.0, places=5)          # white matter is 1
+        np.testing.assert_allclose(voxel, np.sqrt((AFFINE[:3, :3] ** 2).sum(0)))
+
+    def test_the_atlas_is_required(self):
+        with self.assertRaisesRegex(ValueError, "vessel_atlas"):
+            self.detect(vessel_atlas=None)
 
 
 class TestPeriventricular(unittest.TestCase):

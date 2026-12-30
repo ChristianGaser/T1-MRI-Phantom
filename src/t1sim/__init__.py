@@ -9,8 +9,7 @@ movement and ringing (:mod:`t1sim.kspace`); its ground truth is the same
 fractions after a cleanup of what only looks like grey matter
 (:mod:`t1sim.cleanup`).  :mod:`t1sim.simulate` runs these steps and writes
 the results after BIDS (:mod:`t1sim.bids`); :mod:`t1sim.atlas` brings maps of
-the template space onto the grid, and :mod:`t1sim.models` fetches the
-templates of the segmentation.  :mod:`t1sim.phantom` builds a folded phantom
+the template space onto the grid.  :mod:`t1sim.phantom` builds a folded phantom
 whose cortical thickness is known by construction.
 """
 

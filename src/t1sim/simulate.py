@@ -84,7 +84,7 @@ GRIDS = ("scan", "anatomy", "working", "deepmriprep")
 #: scripts use: 336 x 384 x 336 voxels.
 DEEPMRIPREP_CROP = (slice(1, -2), slice(15, -12), slice(0, 336))
 
-_CLEAN_DEFAULTS = {"vessels": 0.5, "dura": 4.0, "pve": True}
+_CLEAN_DEFAULTS = {"vessels": True, "dura": 4.0, "pve": True}
 
 
 # ---------------------------------------------------------------- ground truth
@@ -287,7 +287,8 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
     if clean:
         if verbose:
             print("Ground truth: cleanup", flush=True)
-        masks = cleanup.detect(label, seg["normalised"], affine, regions, template_affine=template_affine, **clean)
+        masks = cleanup.detect(label, seg["normalised"], affine, regions,
+                               vessel_atlas=cleanup.vessel_atlas_on(seg) if clean["vessels"] else None, **clean)
         if rebuilt is not None:
             # The rebuilt cortex holds no vessel and no dura, its mixtures
             # are those of its two neighbours, and it does not follow the
@@ -297,7 +298,7 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
         fractions, label = cleanup.apply(image_fractions, label, masks["vessels"] | masks["dura"],
                                          masks["pve"], means=means)
         parameters["LabelCleanup"] = {
-            "BloodVessels": clean["vessels"], "DuraDistance": clean["dura"],
+            "BloodVessels": bool(clean["vessels"]), "DuraDistance": clean["dura"],
             "PeriventricularPVE": bool(clean["pve"]),
             "VolumeMl": {name: round(float(mask.sum()) * voxel_ml, 2) for name, mask in masks.items()},
             "Note": "the simulated image is rendered from the uncorrected fractions, "

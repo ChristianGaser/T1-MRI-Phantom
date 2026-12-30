@@ -19,7 +19,7 @@ truth = simulate.ground_truth(scan, clean=False)                      # as segme
 
 | Option | Meaning (default) |
 | --- | --- |
-| `vessels` | Strength of the vessel detection in 0..1; 0 switches it off (`0.5`) |
+| `vessels` | Correct the blood vessels; `False` or 0 leaves them (`True`) |
 | `dura` | Length in mm of the path through the tissue beyond which grey matter is dura; 0 switches it off, lower removes more (`4.0`) |
 | `pve` | Correct the partial volume of CSF and WM around the ventricles (`True`) |
 
@@ -31,7 +31,7 @@ After a simulated [cortical thickness](anatomy.md#cortical-thickness) the cleanu
 
 **Blood vessels** become CSF. Two sources are combined:
 
-- T1Prep's detection (`t1prep.vessels`), its port of CAT12's. It admits a voxel that is bright, has CSF around it, lies away from the white matter body and where a prior from MRA scans allows it. It is built not to touch thin gyral white matter and is careful accordingly.
+- CAT-Surface's detection (`cat_surf.vol_vessels`), the one T1Prep uses. It tells a vessel by an atlas of angiograms (`cat_angiogram`), brought onto the grid through the deformation, by the way from the voxel to the white matter through the tissue, by its brightness and by its label.
 - Voxels that are clearly brighter than white matter. LAS brings white matter to 3 everywhere, so a brain voxel above 3.5 is no brain tissue; such voxels are taken together with the voxels above 3.2 connected to them, outside the white matter body. The brightest of them, from 4 on, have no fractions at all before the cleanup (see [the front end](frontend.md#how-the-fractions-are-made)) and would be holes in the ground truth.
 
 **Dura** becomes CSF. It cannot be told from cortex by its shape or by its distance to the white matter. What differs is that the cortex hangs on the white matter while the dura lies beyond the subarachnoid CSF. The white matter is therefore grown through the tissue only, and grey matter it does not reach within `dura` mm is dura. The cerebellum and the deep grey matter are spared.
@@ -40,7 +40,7 @@ After a simulated [cortical thickness](anatomy.md#cortical-thickness) the cleanu
 
 ## Measured
 
-Volumes that were corrected, in ml of the subject. For an anatomy made in template space they are converted from the ml of the template the sidecar gives there, 1.26 and 1.42 times as much for these two scans:
+The numbers of this section were measured with the vessel detection of T1Prep up to 0.9.10, a port of CAT12's, which `cat_surf.vol_vessels` has replaced; dura and periventricular partial volume are found as before. Volumes that were corrected, in ml of the subject. For an anatomy made in template space they are converted from the ml of the template the sidecar gives there, 1.26 and 1.42 times as much for these two scans:
 
 | Scan | Vessels | Dura | Periventricular |
 | --- | --- | --- | --- |
@@ -55,6 +55,6 @@ The cleanup takes 35 to 40 s.
 
 ## Limits
 
-- **Vessels as dark as grey matter are not found.** They give none of the cues the detection uses, and CAT12's atlas partitioning, which finds part of them, is not available in Python.
+- **Vessels as dark as grey matter are found only where they are common.** Without a brightness of its own a voxel labelled grey matter has to lie where about half of the people of the atlas have a vessel, as in the large sinuses.
 - **The dura rule is a rule of distance.** Cortex that lies further than `dura` mm from white matter along a path through the tissue becomes CSF as well. On the two scans this did not happen visibly, but it was not measured on scans whose thin white matter blades are lost to a coarse resolution.
 - **Two scans.** The numbers above say what the rules do there. How much of what they take is really vessel or dura was checked by eye and by the statistics given, not against a manual labelling.

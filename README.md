@@ -34,8 +34,6 @@ cd T1-MRI-Phantom
 pip install -e ".[frontend]"
 ```
 
-If pip stops at T1Prep, see [Installation](docs/installation.md): the version it asks for may not be released yet.
-
 ```bash
 t1sim sub-01_T1w.nii.gz --snr 30 --bias 20                   # on the grid of the scan
 t1sim sub-01_T1w.nii.gz --snr 30 --bias 20 --grid working    # in template space, 0.5 mm
@@ -50,7 +48,7 @@ for snr in (20, 40):
     simulate.write(truth, acquired)
 ```
 
-Every run writes the simulated image, the label map of its ground truth, the three tissue fractions and JSON sidecars, by default on the grid of the scan: the image lies on the scan voxel by voxel. They go to `derivatives/t1sim-<version>/` of a BIDS dataset, or to a `derivatives` folder next to the folder of the scan; the command prints the name of every image it writes. The first run downloads the model files (44 MB).
+Every run writes the simulated image, the label map of its ground truth, the three tissue fractions and JSON sidecars, by default on the grid of the scan: the image lies on the scan voxel by voxel. They go to `derivatives/t1sim-<version>/` of a BIDS dataset, or to a `derivatives` folder next to the folder of the scan; the command prints the name of every image it writes. On the first run T1Prep downloads its templates and atlases.
 
 ![What the acquisition and a change of the anatomy do](docs/t1sim-examples.png)
 
