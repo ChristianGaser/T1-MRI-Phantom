@@ -36,4 +36,6 @@ The unified segmentation takes its tissue priors from five shooting templates wi
 | 0.9.7 (other templates) | 378.5 ml | 577.2 ml | 516.8 ml |
 | 0.9.8 (also a smoother bias field) | 378.2 ml | 587.6 ml | 512.2 ml |
 
+From T1Prep 0.10.0 on, and in `t1sim` now, the local intensity normalisation is CAT-Surface's. On another scan, of 1 mm, it moved the boundary between CSF and GM: before the cleanup the ground truth holds 300 / 550 / 485 ml of CSF / GM / WM, against 328 / 523 / 483 ml with T1Prep 0.9.10. Rendered again, the two are about equally far from the scan (RMS 4.2% and 4.0% of the intensity of WM).
+
 Make all images of a study with one set of versions. The measurements in this documentation were made with T1Prep before 0.9.7.
