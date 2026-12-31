@@ -67,6 +67,26 @@ class Gradients(unittest.TestCase):
 
 
 @unittest.skipUnless(READY, "needs tinygrad and T1Prep")
+class Memory(unittest.TestCase):
+    """What a step keeps, on the device of tinygrad that computes and allocates nothing."""
+
+    def test_no_copy_for_every_voxel_of_a_kernel(self):
+        from tinygrad.helpers import Context
+
+        from t1sim.training.engine import Engine
+
+        with Context(NULL_ALLOW_COPYOUT=1):
+            engine = Engine("unet3d", networks.new(seed=0, **SMALL), "label", "NULL")
+            x, before = np.zeros((1, 1, 64, 64, 64), dtype=np.float32), engine.memory()
+            engine.step(x, x, 1e-3)
+            engine.step(x, x, 1e-3)
+        volumes = (engine.memory() - before) * 2 ** 30 / x.nbytes
+        # 38 volumes; it was 139 when the concatenated features were stored once for each of the 27 voxels of a kernel,
+        # and the coarse network needed 27 GB instead of 7
+        self.assertTrue(10 < volumes < 50, volumes)
+
+
+@unittest.skipUnless(READY, "needs tinygrad and T1Prep")
 class Runs(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

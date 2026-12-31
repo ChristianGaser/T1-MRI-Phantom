@@ -60,7 +60,7 @@ def benchmark(task: str, repeats: int = 5, device: str = None, size: int = 0, re
 
     Returns:
         ``device``, ``seconds`` per step, ``started``, the seconds of the first
-        two, ``loss_error`` and ``gradient_error``.
+        two, ``memory`` in GB, ``loss_error`` and ``gradient_error``.
     """
     if task not in tasks.TASKS:
         raise ValueError(f"the tasks are {', '.join(tasks.TASKS)}, not {task!r}")
@@ -84,8 +84,9 @@ def benchmark(task: str, repeats: int = 5, device: str = None, size: int = 0, re
     seconds = (time.time() - began) / repeats
     voxels = "x".join(map(str, shape[1:]))
     report(f"{task} on {engine.device}: {seconds:.2f} s per update of {voxels} voxels, the first two took "
-           f"{started:.0f} s; 10000 updates take {seconds * 10000 / 3600:.1f} h, if the workers keep up")
-    out = {"device": engine.device, "seconds": seconds, "started": started}
+           f"{started:.0f} s; 10000 updates take {seconds * 10000 / 3600:.1f} h, if the workers keep up; "
+           f"{engine.memory():.1f} GB in use")
+    out = {"device": engine.device, "seconds": seconds, "started": started, "memory": engine.memory()}
     if engine.device != "CPU":
         states = {}
         for where in (device, "CPU"):
