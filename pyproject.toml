@@ -24,12 +24,22 @@ frontend = [
     "T1Prep>=0.10.0",
     "torch",
 ]
+train = [
+    "t1sim[frontend]",
+    "matplotlib",
+    # the version T1Prep pins as well: tinygrad changes its interface between minor releases
+    "tinygrad==0.14.0; python_version >= '3.11'",
+]
 
 [project.scripts]
 t1sim = "t1sim.simulate:main"
+t1sim-train = "t1sim.training.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"t1sim.training" = ["*.csv", "*.txt"]
 
 [tool.setuptools.dynamic]
 version = {attr = "t1sim.__version__"}

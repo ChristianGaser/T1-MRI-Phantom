@@ -11,6 +11,8 @@ Part of the [documentation of t1sim](../README.md#documentation).
   - [T1Prep](https://github.com/ChristianGaser/T1Prep) 0.10.0 or newer, for the templates of the segmentation and the atlases. T1Prep downloads and checks them; nothing else of it is used.
   - torch, which runs the movement artefacts and the deformations.
 
+- For the [training of the networks](training.md) (the extra `train`): all of the above, Python 3.11 or newer, [tinygrad](https://github.com/tinygrad/tinygrad) in the version T1Prep pins, and matplotlib.
+
 Without them `t1sim` can be imported, but `frontend.segment` stops with an error that names what is missing.
 
 ## Installing
@@ -21,7 +23,8 @@ Without them `t1sim` can be imported, but `frontend.segment` stops with an error
 git clone https://github.com/ChristianGaser/T1-MRI-Phantom.git
 cd T1-MRI-Phantom
 pip install -e ".[frontend]"     # with the front end
-pip install -e .                 # or without it
+pip install -e ".[train]"        # with the training of the networks
+pip install -e .                 # or with neither
 ```
 
 ## Templates and atlases

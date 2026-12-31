@@ -1,6 +1,6 @@
 # t1sim
 
-Simulated T1-weighted MR images with a known ground truth, for validating segmentation and cortical thickness methods and for training data.
+Simulated T1-weighted MR images with a known ground truth, for validating segmentation and cortical thickness methods and for training data. It also [trains the networks of T1Prep](docs/training.md) (deepbet and deepmriprep) on such images, in any contrast.
 
 A real scan is turned into tissue fractions of CSF, GM and WM. The simulated image is rendered from these fractions, with a bias field, noise, movement and other artefacts added, and the same fractions are its ground truth. Because the ground truth generated the image, it is exact for that image in a way the segmentation of a real scan can never be. [Where that holds and where it does not](#what-the-ground-truth-is-and-is-not) is listed below.
 
@@ -21,6 +21,7 @@ A real scan is turned into tissue fractions of CSF, GM and WM. The simulated ima
 | Synthesis of the T1w image from the fractions | yes | yes |
 | Artefacts: contrast, bias field, voxel size, movement, ringing, noise | yes | yes |
 | BIDS output with JSON sidecars | yes | yes |
+| Other contrasts than T1w, and training of networks on them | yes, `t1sim-train` | no |
 | Anatomy and output in the space of the scan | yes, the default; template space as an option | yes, the default |
 | Geometric thickness phantom and its evaluation | yes | yes |
 
@@ -70,7 +71,8 @@ Every run writes the simulated image, the label map of its ground truth, the thr
 | [Installation](docs/installation.md) | Requirements, installation, the model files and where they are kept |
 | [Simulating images](docs/simulation.md) | The three steps, all options, the files that are written, the command line, timings |
 | [Validating a method](docs/validation.md) | What to compare with what, which settings to use, and how exact the ground truth is |
-| [Training data for deepmriprep](docs/training-data.md) | Grid, file pairing and the settings that matter for training |
+| [Training the networks of T1Prep](docs/training.md) | Contrast-agnostic training on simulated images: OpenNeuro list, anatomies, contrasts, augmentations, tinygrad |
+| [Training data for deepmriprep](docs/training-data.md) | Training pairs as files for deepmriprep-train: grid, file pairing and settings |
 | [The front end](docs/frontend.md) | How the tissue fractions are made from a scan, and the grid they lie on |
 | [Cleaning the ground truth](docs/cleanup.md) | Vessels, dura and periventricular partial volume |
 | [Changing the anatomy](docs/anatomy.md) | Cortical thickness and atrophy, and a comparison of three kinds of atrophy |

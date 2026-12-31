@@ -1,0 +1,11 @@
+# Scans that are never trained on: one entry per line.
+#
+#   ds000030              a dataset of OpenNeuro
+#   ds000030/sub-10159    one subject of it, with all sessions
+#   HR075                 every file with this word in its name
+#
+# `t1sim-train overlap <folder of validation data> --write exclude.txt` finds
+# what a folder of validation data shares with the training list.
+
+# The anatomy of T1Prep's phantom test (evaluation/PHANTOM.md of T1Prep)
+HR075
