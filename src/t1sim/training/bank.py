@@ -35,7 +35,7 @@ import numpy as np
 from scipy import ndimage
 
 from .. import __version__, atlas, simulate
-from .._volume import grid_voxel_size
+from .._volume import closing, grid_voxel_size
 from . import openneuro
 from .contrast import OUTSIDE, SCAN_WHITE, STRUCTURES, VESSELS
 
@@ -44,6 +44,9 @@ KINDS = ("seg", "bet")
 
 #: The working grid of T1Prep, on which an anatomy for the bank is made.
 WORKING_SHAPE = (339, 411, 339)
+
+#: Gaps in the brain up to twice this wide, in mm, are arteries if they are as bright as :data:`BRIGHT` times WM.
+GAP_MM, BRIGHT = 2.0, 1.1
 
 #: Clusters of the intensities outside the brain, besides the air.
 HEAD_CLUSTERS = 5
@@ -148,7 +151,10 @@ def read_meta(path) -> dict:
 
 # ---------------------------------------------------------------------- making
 def _bytes(fractions: np.ndarray, brain: np.ndarray) -> np.ndarray:
-    """Fractions (X, Y, Z, T) as (T, X, Y, Z) uint8 that sum to 255 in the brain and to 0 outside."""
+    """Fractions (X, Y, Z, T) as (T, X, Y, Z) uint8 that sum to 255 in the brain and to 0 outside.
+
+    A voxel of the brain without fractions becomes the first tissue, CSF.
+    """
     total = np.maximum(fractions.sum(-1), 1e-6)
     out = np.zeros((fractions.shape[-1], *brain.shape), dtype=np.uint8)
     left = np.where(brain, 255, 0).astype(np.int16)
@@ -158,6 +164,21 @@ def _bytes(fractions: np.ndarray, brain: np.ndarray) -> np.ndarray:
         left -= value
     out[0] = left
     return out
+
+
+def _with_arteries(brain: np.ndarray, bright: np.ndarray, voxel) -> np.ndarray:
+    """The brain without the tunnels the arteries leave in its mask.
+
+    Where blood flows in, an artery is brighter than white matter, and the
+    front end counts it as no brain: the middle cerebral arteries were gaps of
+    0.2 and 0.4 ml in the mask of one scan.  To the networks they are CSF.
+
+    Args:
+        brain: (X, Y, Z) mask of the brain.
+        bright: (X, Y, Z) where the scan is as bright as such an artery.
+        voxel: Voxel size in mm.
+    """
+    return ndimage.binary_fill_holes(brain | (closing(brain, GAP_MM, voxel) & bright))
 
 
 def _clusters(scan: np.ndarray, outside: np.ndarray) -> list:
@@ -227,9 +248,10 @@ def from_truth(truth: dict, name: str, about: dict = None) -> dict:
                          "(simulate.ground_truth(scan, space='template'))")
     white = float(truth["means"]["WM"])
     fractions, image_fractions, label = truth["fractions"], truth["image_fractions"], truth["label"]
-    brain = label > 0
+    brain = _with_arteries(label > 0, truth["corrected"] > BRIGHT * white, grid_voxel_size(truth["affine"]))
+    holes = brain & (label <= 0)
     # what the cleanup made CSF and the image does not show as CSF: vessels and dura
-    vessels = brain & (fractions[..., 0] > 0.999) & (image_fractions[..., 0] < 0.75)
+    vessels = holes | (brain & (fractions[..., 0] > 0.999) & (image_fractions[..., 0] < 0.75))
     regions = atlas.to_grid("Neuromorphometrics", truth["iy"], truth["template_mat"])
     numbers = np.zeros(int(regions.max()) + 1, dtype=np.uint8)
     for number, members in STRUCTURES.values():
@@ -258,7 +280,7 @@ def from_truth(truth: dict, name: str, about: dict = None) -> dict:
     def there(volume):
         return acquisition.sample(ndimage.uniform_filter(volume.astype(np.float32), size=tuple(width)))
 
-    coarse = np.stack([there(fractions[..., t]) for t in range(3)], axis=-1)
+    coarse = np.stack([there(fractions[..., t] + holes if t == 0 else fractions[..., t]) for t in range(3)], axis=-1)
     in_brain = coarse.sum(-1) >= 0.5
     nearest = ndimage.affine_transform(structures, acquisition.linear, offset=acquisition.offset,
                                        output_shape=acquisition.shape, order=0, mode="constant", cval=OUTSIDE)

@@ -188,6 +188,7 @@ class Task:
         input_shape: Of one sample as the network sees it.
         loss: The loss (:mod:`t1sim.training.engine`).
         prepare: ``(state, rng) -> (x, y)``.
+        steps: Length of a run by default, a starting point.
         config: Options of the augmentations, over their defaults.
     """
 
@@ -200,6 +201,7 @@ class Task:
     input_shape: tuple
     loss: str
     prepare: Callable
+    steps: int
     config: dict = field(default_factory=dict)
 
 
@@ -219,13 +221,14 @@ _EXTRACTION = {
 
 TASKS = {task.name: task for task in (
     Task("box", ("brain_extraction_bbox_model",), "bet", "brain", None, {"arch": "linknet3d"},
-         (1, BOX_SIZE, BOX_SIZE, BOX_SIZE), "brain", prepare_box, _EXTRACTION),
+         (1, BOX_SIZE, BOX_SIZE, BOX_SIZE), "brain", prepare_box, 20000, _EXTRACTION),
     Task("brain", ("brain_extraction_model",), "bet", "brain", None, {"arch": "linknet3d"},
-         (1, BRAIN_SIZE, BRAIN_SIZE, BRAIN_SIZE), "brain", prepare_brain, _EXTRACTION),
+         (1, BRAIN_SIZE, BRAIN_SIZE, BRAIN_SIZE), "brain", prepare_brain, 20000, _EXTRACTION),
     Task("coarse", ("segmentation_model",), "seg", "label", COARSE, {"arch": "unet3d", "n_in": 1},
-         (1, *COARSE), "label", prepare_segmentation, _SEGMENTATION),
-    # libCAT corrects the bias field between the coarse network and the patches
+         (1, *COARSE), "label", prepare_segmentation, 40000, _SEGMENTATION),
+    # A step is a volume here, with several updates.  libCAT corrects the bias field between the coarse
+    # network and the patches
     Task("patches", tuple(f"segmentation_patch_{i}_model" for i in range(N_PATCH_MODELS)), "seg", "label", None,
-         {"arch": "unet3d", "n_in": 2}, (2, PATCH, PATCH, PATCH), "label", prepare_segmentation,
+         {"arch": "unet3d", "n_in": 2}, (2, PATCH, PATCH, PATCH), "label", prepare_segmentation, 10000,
          {**_SEGMENTATION, "bias": {"percent": (0.0, 20.0)}}),
 )}

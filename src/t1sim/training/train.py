@@ -12,9 +12,11 @@ The samples are made by worker processes on the CPU while the GPU trains, so on
 Apple silicon both have work.
 
 **Two groups are validated**: held-out anatomies, and as many of the training,
-with the same contrasts and the same seeds.  The difference is what the network
-knows by heart (``gap`` in the output).  It is the number to look at before a
-validation on scans the network may have seen, see ``docs/training.md``.
+with the same contrasts and the same seeds.  Their difference (``gap`` in the
+output) holds what the network knows by heart, and also that the people of one
+group are harder to segment than those of the other.  With few cases the second
+part is not small: look at how the gap grows during the training, and not at its
+first value.
 """
 
 from __future__ import annotations
@@ -57,8 +59,8 @@ class Settings:
     Attributes:
         task: One of :data:`t1sim.training.tasks.TASKS`.
         bank: The folder of the anatomies.
-        steps: Updates of the run.  For ``patches`` a step is a volume, with
-            ``per_volume`` updates.
+        steps: Updates of the run; 0: the number of the task.  For ``patches``
+            a step is a volume, with ``per_volume`` updates.
         batch: Samples per update.
         lr: Largest learning rate.  It rises over the first 5% of the steps
             and falls to a hundredth of it as a cosine.
@@ -86,7 +88,7 @@ class Settings:
 
     task: str
     bank: str
-    steps: int = 40000
+    steps: int = 0
     batch: int = 1
     lr: float = 1e-3
     config: dict = field(default_factory=dict)
@@ -101,8 +103,12 @@ class Settings:
     workers: int = 4
     validate: int = 2000
     save: int = 250
-    cases: int = 4
+    cases: int = 6
     device: str = None
+
+    def __post_init__(self):
+        if self.steps == 0 and self.task in tasks.TASKS:
+            self.steps = tasks.TASKS[self.task].steps
 
     def check(self) -> None:
         """Raise an error for what does not go together."""
@@ -429,6 +435,13 @@ def _fresh(weights: dict) -> dict:
             **{f"v/{k}": v for k, v in zeros.items()}, "steps": np.array([0], dtype=np.int64)}
 
 
+def spread(files: list, count: int) -> list:
+    """At most *count* of the files, evenly from the list, which is sorted by dataset."""
+    if len(files) <= count:
+        return list(files)
+    return [files[i * len(files) // count] for i in range(count)]
+
+
 def fingerprint(files: list) -> str:
     """A short name for a set of anatomies: the same for the same names."""
     return hashlib.sha256("\n".join(sorted(Path(f).name for f in files)).encode()).hexdigest()[:16]
@@ -454,7 +467,7 @@ def run(settings: Settings, folder, report=print) -> dict:
     train, held_out = ([path for path, _ in groups[split]] for split in ("train", "val"))
     if not train:
         raise ValueError(f"no anatomies to train on in {settings.bank}: t1sim-train bank makes them")
-    header = {"settings": asdict(settings), "anatomies": fingerprint(train),
+    header = {"settings": json.loads(json.dumps(asdict(settings))), "anatomies": fingerprint(train),
               "scans": {split: sorted({bank.scan_of(meta) for _, meta in found}) for split, found in groups.items()}}
     free = {"workers", "validate", "save", "cases", "device"}
 
@@ -466,7 +479,9 @@ def run(settings: Settings, folder, report=print) -> dict:
             raise ValueError(f"{folder} holds a run with other settings ({', '.join(changed)}); use another folder")
         if old["anatomies"] != header["anatomies"]:
             raise ValueError(f"{folder} holds a run on other anatomies; use another folder")
-        first, best = old["next"], old["best"] if old["best"] is not None else math.inf
+        first = old["next"]
+        if (folder / "best.safetensors").exists():       # it may be newer than the last checkpoint
+            best = load_state(folder / "best.safetensors")[1]["best"]
         report(f"continuing at step {first}")
     else:
         _, _, options, _ = setup(settings, bank.read_meta(train[0]))
@@ -493,7 +508,7 @@ def run(settings: Settings, folder, report=print) -> dict:
 
     def check(step):
         answer = answer_with(settings, engine, patches)
-        groups = {"train": train[:settings.cases], "val": held_out[:settings.cases]}
+        groups = {"train": spread(train, settings.cases), "val": spread(held_out, settings.cases)}
         found = {name: summary(evaluate(settings, answer, files)) for name, files in groups.items() if files}
         for name, values in found.items():
             rounded = {key: round(value, 5) for key, value in values.items()}

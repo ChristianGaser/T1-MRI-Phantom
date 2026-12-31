@@ -83,7 +83,7 @@ class Runs(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
         self.settings = train.Settings("coarse", str(self.root / "bank"), steps=6, workers=0, save=2, validate=6, cases=2,
-                                       device="CPU", config={"kspace": None, "deformation": None})
+                                       device="CPU", config={"kspace": None, "deformation": None, "noise": {"snr": (20.0, 40.0)}})
 
     def test_a_stopped_run_continues_as_if_nothing_had_been(self):
         straight, stopped = self.root / "straight", self.root / "stopped"
@@ -110,6 +110,23 @@ class Runs(unittest.TestCase):
             self.assertEqual([r["step"] for r in csv.DictReader(handle)], ["2", "4", "6"])
         with self.assertRaisesRegex(ValueError, "other settings \\(lr\\)"):
             train.run(dataclasses.replace(self.settings, lr=0.5), stopped, lines.append)
+
+    def test_a_worse_network_does_not_replace_the_best(self):
+        """Also after a stop between the best state and the next checkpoint."""
+        settings, run = dataclasses.replace(self.settings, steps=8, save=4, validate=2), self.root / "run"
+        errors = iter([0.5] * 2 + [0.2] * 2 + [0.4] * 6)              # two groups for every check
+
+        def stop(line):
+            if line.startswith("step 6: "):
+                raise KeyboardInterrupt
+
+        with mock.patch.object(train, "evaluate", return_value=[]), \
+                mock.patch.object(train, "summary", side_effect=lambda rows: {"error": next(errors)}):
+            with self.assertRaises(KeyboardInterrupt):
+                train.run(settings, run, stop)
+            train.run(settings, run, lambda line: None)
+        _, header = train.load_state(run / "best.safetensors")
+        self.assertEqual((header["best"], header["next"]), (0.2, 4))
 
     def test_export(self):
         from t1prep.nn.network import Network
@@ -238,9 +255,14 @@ class Settings(unittest.TestCase):
     def test_what_does_not_go_together(self):
         for change, message in (({"task": "warp"}, "tasks are"), ({"crop": 48}, "multiple of 32"),
                                 ({"task": "patches"}, "coarse names its file"), ({"output": "tissues", "task": "box"}, "coarse task"),
-                                ({"steps": 0}, "at least 1")):
+                                ({"steps": -1}, "at least 1")):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
                 train.Settings(**{"task": "coarse", "bank": "x", **change}).check()
+
+    def test_every_task_has_its_length(self):
+        for name, task in tasks.TASKS.items():
+            self.assertEqual(train.Settings(name, "x").steps, task.steps)
+            self.assertEqual(train.Settings(name, "x", steps=7).steps, 7)
 
     def test_learning_rate(self):
         rates = [train.learning_rate(i, 1000, 1e-3) for i in range(1000)]
@@ -270,6 +292,19 @@ class Bank(unittest.TestCase):
         np.testing.assert_array_equal(out.astype(int).sum(0), np.where(brain, 255, 0))
         self.assertLessEqual(np.abs(out / 255 - np.moveaxis(fractions, -1, 0))[:, brain].max(), 1.01 / 255)
 
+    def test_arteries_leave_no_tunnels(self):
+        toy = anatomy(shape=(60, 70, 60), voxel=1.0)
+        brain, tunnel = toy.brain.copy(), np.zeros(toy.shape, dtype=bool)
+        tunnel[29:31, :35, 29:31] = True                               # from the face into the middle of the brain
+        opened = brain & ~tunnel
+        bright = tunnel | (toy.structures == 255)                      # as bright as the fat of the head
+        closed = bank._with_arteries(opened, bright, (1, 1, 1))
+        self.assertGreater((brain & tunnel).sum(), 50)
+        self.assertLess((brain & ~closed).sum(), 9)                    # but for its mouth
+        self.assertLess((closed & ~brain).sum(), 0.01 * brain.sum())   # and the head stays outside
+        dark = bank._with_arteries(opened, np.zeros_like(tunnel), (1, 1, 1))
+        np.testing.assert_array_equal(dark, opened)
+
     def test_problems(self):
         good = {"brain_ml": 1400, "gm_share": 0.45, "wm_share": 0.35, "likeness": 0.99, "cut": 0}
         self.assertEqual(bank.problems(good), [])
@@ -286,6 +321,8 @@ class Bank(unittest.TestCase):
         fractions = np.moveaxis(toy.tissues, 0, -1).astype(np.float32) / 255
         image_fractions = fractions.copy()
         image_fractions[toy.structures == 254] = (0, 1, 0)                         # the image shows the vessel as GM
+        hole = tuple(np.argwhere(toy.tissues[2] == 255)[500])                       # too bright for a label
+        fractions[hole] = image_fractions[hole] = 0
         affine = np.array(toy.meta["to_template"])
         means = {"CSF": 90.0, "GM": 225.0, "WM": 300.0}
         corrected = toy.scan.astype(np.float32) * 3
@@ -307,6 +344,7 @@ class Bank(unittest.TestCase):
             made = bank.from_truth(truth, "toy", {"split": "train"})
         seg, bet = made["seg"], made["bet"]
         self.assertEqual(seg.shape, (56, 64, 56))
+        toy.structures[hole], toy.tissues[(slice(None), *hole)] = 254, (255, 0, 0)  # is CSF and looks like the scan
         np.testing.assert_array_equal(seg.structures, toy.structures[crop])
         np.testing.assert_array_equal(seg.tissues, toy.tissues[(slice(None), *crop)])
         self.assertEqual(seg.meta["means"], {"CSF": 0.3, "GM": 0.75, "WM": 1.0})

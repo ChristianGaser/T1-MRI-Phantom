@@ -116,7 +116,7 @@ def compare(settings: train.Settings, sources: list, split: str = "val", report=
     from .export import networks_of
 
     task = tasks.TASKS[settings.task]
-    files = [p for p, _ in bank.index(settings.bank, task.kind, split)][:settings.cases]
+    files = train.spread([p for p, _ in bank.index(settings.bank, task.kind, split)], settings.cases)
     if not files:
         raise ValueError(f"no anatomies of the group {split!r} in {settings.bank}")
     out = {}
