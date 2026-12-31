@@ -2,6 +2,8 @@
 
 Part of the [documentation of t1sim](../README.md#documentation).
 
+This page is about training pairs as files, in the contrast of the scan. To train the networks in any contrast, with images made while the network trains, see [Training the networks of T1Prep](training.md).
+
 `t1sim` writes image and ground truth in the form the training scripts of [deepmriprep-train](https://github.com/wwu-mmll/deepmriprep-train) read: affinely registered to the template at 0.5 mm, on their 336 x 384 x 336 grid, with the file names their pairing expects.
 
 ## A set of training pairs

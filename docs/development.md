@@ -18,6 +18,7 @@ Part of the [documentation of t1sim](../README.md#documentation).
 | `src/t1sim/bids.py` | Names, folders and sidecars of the outputs |
 | `src/t1sim/phantom.py` | The geometric thickness phantom and its evaluation |
 | `src/t1sim/_volume.py` | Smoothing, distances and morphology in mm, shared by the modules |
+| `src/t1sim/training/` | The training of T1Prep's networks, see [Training the networks](training.md#what-this-adds-to-t1sim) for its modules |
 | `tests/` | Tests of all modules |
 | `docs/` | Documentation of `t1sim`, its figures and the script that makes them |
 | `matlab/` | The MATLAB tools with their own documentation in `matlab/docs/` |
@@ -38,6 +39,8 @@ Part of the [documentation of t1sim](../README.md#documentation).
 | `cat_surf.vol_dilate_geodesic` | cat-surf | `cleanup` | Growth through the tissue |
 | `cat_surf.vol_thickness_pbt` | cat-surf | `phantom` | Optional: a thickness measure to evaluate |
 | torch | torch | `kspace`, `anatomy` | FFT and resampling of the movement, deformations |
+| `t1prep.nn` (`architectures`, `backends`, `weights`, `network`) | T1Prep | `training` | The networks that are trained, and their files |
+| tinygrad | tinygrad | `training.engine` | Gradients and the GPU |
 
 These packages are imported where they are needed and not when `t1sim` is: inside the functions of `unified`, `cleanup`, `atlas`, `anatomy` and `phantom`, and for `kspace`, which needs torch throughout, when `simulate.acquire` is asked for movement or ringing. The rest of the package works without them.
 
@@ -48,6 +51,8 @@ python -m unittest discover tests
 ```
 
 Neither the templates nor a real scan are used. The front end is tested with a stand-in for cat-surf, and everything else on small made-up objects: a ball of white matter in a shell of cortex for the anatomy, the cleanup and the pipeline. In the tests of the pipeline the atlas is a file or a stand-in, and what the cleanup detects is given, so that they need no T1Prep. The tests of the dura and of the bright vessels need cat-surf, and those of the deformations and of the movement need torch.
+
+The tests of the training (`tests/test_training_*.py`) use a made-up head (`tests/training_toys.py`) and small networks. `test_training_tasks.py` lets libCAT call back with the input of every network and compares it with that of the training, so a change of `CAT_BrainNet.c` shows there. `test_training_engine.py` needs tinygrad and T1Prep, and takes torch as an independent check of the gradients.
 
 Stand-ins do not notice when the packages change: T1Prep 0.9.7 renamed its shooting templates and 0.10.0 its vessel detection, which broke every simulation from a scan while all of these tests passed. `tests/test_t1prep_contract.py` therefore checks the installed cat-surf and T1Prep for the names and arguments `t1sim` uses. It segments nothing, and it is skipped where they are missing, so run the tests in an environment that has them before relying on a new version.
 

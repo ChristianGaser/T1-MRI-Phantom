@@ -1,0 +1,286 @@
+# Training the networks of T1Prep
+
+Part of the [documentation of t1sim](../README.md#documentation).
+
+`t1sim.training` trains the networks T1Prep runs, deepbet's brain extraction and deepmriprep's segmentation, on images it simulates while it trains. The images are rendered from the tissue fractions of real anatomies in any contrast, as [SynthSeg](https://doi.org/10.1016/j.media.2023.102789) does it from label maps. A network that has seen every contrast has to rely on the anatomy, and segments a T2w image or a FLAIR as it does a T1w one.
+
+- [What this adds to t1sim](#what-this-adds-to-t1sim)
+- [Step by step](#step-by-step)
+- [Is a deformation of the anatomy useful?](#is-a-deformation-of-the-anatomy-useful)
+- [Keeping validation data out](#keeping-validation-data-out)
+- [What else a training like this needs](#what-else-a-training-like-this-needs)
+- [Contrasts](#contrasts)
+- [Augmentations](#augmentations)
+- [The four tasks](#the-four-tasks)
+- [Adding an augmentation or a tissue](#adding-an-augmentation-or-a-tissue)
+- [tinygrad](#tinygrad)
+- [What was checked, and what was not](#what-was-checked-and-what-was-not)
+
+For training pairs as files, for the scripts of deepmriprep-train, see [Training data for deepmriprep](training-data.md).
+
+## What this adds to t1sim
+
+`t1sim.simulate` makes one image in seconds to minutes and writes it to disk. A training needs tens of thousands, each another one.
+
+| Part | Module | Does |
+| --- | --- | --- |
+| Training list | `openneuro` | 500 scans of 176 OpenNeuro datasets: exclusions, download, checksums |
+| Bank | `bank` | Runs the front end once per scan and stores the anatomy, 64 MB each |
+| Generator | `generator`, `contrast`, `augment` | An anatomy and a seed become an image and its exact target |
+| Tasks | `tasks` | Cuts and scales the image as libCAT does before every network |
+| Training | `engine`, `train` | tinygrad; stop and continue; validation with a measure of memorisation |
+| Export | `export` | Files T1Prep loads as they are |
+
+![Training images above their targets](t1sim-training.png)
+
+Eight samples for the coarse network, axial and sagittal, each above its target (`t1sim-train preview`).
+
+## Step by step
+
+```bash
+pip install -e ".[train]"          # Python 3.11 or newer
+```
+
+```bash
+t1sim-train overlap /path/to/T1-MRI-Validation --datasets --write my_exclusions.txt
+```
+
+```bash
+t1sim-train download --exclude my_exclusions.txt --scans data/openneuro
+```
+
+```bash
+t1sim-train bank --exclude my_exclusions.txt --scans data/openneuro --bank data/bank
+```
+
+```bash
+t1sim-train preview --task coarse --bank data/bank --out samples.png
+```
+
+```bash
+t1sim-train benchmark --task coarse
+```
+
+```bash
+t1sim-train train --task box --bank data/bank --run runs/box
+```
+
+```bash
+t1sim-train train --task brain --bank data/bank --run runs/brain
+```
+
+```bash
+t1sim-train train --task coarse --bank data/bank --run runs/coarse
+```
+
+```bash
+t1sim-train export runs/coarse --out networks
+```
+
+```bash
+t1sim-train train --task patches --coarse networks/segmentation_model.safetensors --bank data/bank --run runs/patches
+```
+
+```bash
+t1sim-train export runs/box runs/brain runs/coarse runs/patches --out networks
+```
+
+```bash
+T1PREP_MODEL_DIR=$PWD/networks T1Prep sub-01_T1w.nii.gz
+```
+
+- **The bank** takes most of the preparation: one run of the front end per scan, 90 s on an M2 for the segmentation alone. It keeps what is there, so it can be stopped. `--part 1/3` splits the work between computers or processes. `--limit 50` takes 50 scans evenly from the list.
+- **A run** is stopped with Ctrl-C and continued with the same command. It refuses to continue with other settings or another bank.
+- **Settings** that are no options of the command line, above all those of the augmentations, come from a JSON file (`--settings`):
+
+  ```json
+  {"steps": 60000, "config": {"noise": {"snr": [15, 60]}, "b0": null, "contrast": {"weights": {"scan": 1, "random": 1}}}}
+  ```
+
+- **Disk**: 7.2 GB for the scans and about 32 GB for a bank of all 500. **Memory**: a worker needs about 1 to 2 GB, and up to two finished samples per worker wait for the GPU, 344 MB each for the patches. `--workers` sets their number.
+
+## Is a deformation of the anatomy useful?
+
+Yes, as an augmentation. It does not do what a separation of training and test data does.
+
+**It is established practice.** SynthSeg deforms every label map by a random diffeomorphism: a velocity drawn for a coarse lattice and integrated. In its ablation the network lost 4.3 Dice points without the deformation, and 3.7 without the bias field ([Billot et al. 2023](https://doi.org/10.1016/j.media.2023.102789)). SynthStrip is trained on synthetic anatomies far beyond the realistic range, too ([Hoopes et al. 2022](https://doi.org/10.1016/j.neuroimage.2022.119474)). `deformation` is SynthSeg's method. deepmriprep-train has its warp switched off (`max_warp=0`). There a deformation would interpolate a real image and its label map separately; here [the target stays exact](#what-was-checked-and-what-was-not), because image and target are rendered from the same fractions.
+
+**It is not what B0 does.** An inhomogeneous main field moves signal along the readout direction and along no other, next to the air of the sinuses and the ear canals, by the frequency offset over the bandwidth of a voxel, and it piles the signal up or thins it out by as much. That is `b0`, an augmentation of its own: at most 1.5 mm by default. The large distortions known from EPI are those along the phase encoding ([Jezzard and Balaban 1995](https://doi.org/10.1002/mrm.1910340111)), which an MPRAGE does not have. A smooth distortion in three dimensions comes from the non-linearity of the gradients ([Jovicich et al. 2006](https://doi.org/10.1016/j.neuroimage.2005.09.046)); `deformation` covers it. Its purpose is another one, though: more shapes of the brain.
+
+**It does not make a training scan a fair test scan.** A diffeomorphism keeps every gyrus and every sulcus; it cannot open a sulcus or add a gyrus. The folding identifies a person ([Wachinger et al. 2015](https://doi.org/10.1016/j.neuroimage.2015.01.032)), and so it does after a deformation. Four anatomies of the training list, each deformed twice and compared with all four by the plain correlation of the grey matter maps, without any registration:
+
+| Standard deviation of the velocity | Displacement, median / 99% | Correlation with the own brain | With the most similar other brain | Recognised |
+| --- | --- | --- | --- | --- |
+| 1 mm | 1.2 / 2.7 mm | 0.90 | 0.67 | 8 of 8 |
+| 2 mm | 2.3 / 5.3 mm | 0.79 | 0.65 | 8 of 8 |
+| 3 mm (the largest by default) | 3.5 / 7.9 mm | 0.71 | 0.63 | 8 of 8 |
+| 4 mm | 4.6 / 10.5 mm | 0.66 | 0.60 | 8 of 8 |
+| 6 mm | 6.8 / 15.3 mm | 0.58 | 0.56 | 8 of 8 |
+
+**What is left of the advantage** was measured on a small scale. Small networks (3 mm voxels, 900 steps) were trained on four anatomies each, so that every one of eight anatomies was seen by one network and unseen by another. The test images were not deformed and had noise and contrasts of their own:
+
+| | Without deformation | With deformation, up to 3 mm |
+| --- | --- | --- |
+| Label error on anatomies the network has not seen | 0.278 | 0.274 |
+| On anatomies it was trained on | 0.262 | 0.260 |
+| Advantage | 5.5%, in 8 of 8 | 5.0%, in 8 of 8 |
+
+The deformation made the networks better on new anatomies, which is what it is for. It took away about a tenth of the advantage (0.0017 with a standard error of 0.0007) and left the rest. The advantage grew with the length of the training, from nothing over 3.8% after 600 steps to 5.5%. With hundreds of anatomies it will be smaller; how much was not measured. So the way to a fair test is to [keep the scans apart](#keeping-validation-data-out).
+
+**More anatomies do more than more deformation.** SynthSeg gained 4.7 Dice points on scans of older people from adding automatically segmented anatomies, a variety its authors call "far beyond the capacity of the proposed spatial augmentation alone". That is why the training list is spread over the ages.
+
+**The strength.** With 3 mm the volume of a piece of tissue changes by factors of 0.5 to 1.8 (1st and 99th percentile of the Jacobian determinant), so the cortex gets thinner and thicker as well. With 6 mm they are 0.26 to 2.9, which is no brain any more.
+
+## Keeping validation data out
+
+Whoever validates the networks on scans they were trained on measures what they remember. Four things are there against it.
+
+1. **`t1sim-train overlap <folder>`** compares a folder of validation data with the training list: by MD5 sum, which finds a scan under any name, and by the names of dataset and subject. With `--scans` it also finds copies that were unpacked or packed again. It writes the exclusions.
+2. **Exclusions** are refused by the download and by the bank, whatever a list says. HR075, the anatomy of T1Prep's phantom test, is excluded always.
+3. **`training.json`** goes with every export and names the scans the networks were trained on. Publish it with the networks: only then can others leave these scans out.
+4. **The gap.** Every validation during the training is made twice, on held-out anatomies and on as many of the training, with the same contrasts and noise. The difference between the two errors is printed as `gap`. It holds what the network knows by heart, and also that the people of one group are harder to segment than those of the other. What tells is how it grows during the training; more `--cases` make it more exact.
+
+Exclude whole datasets (`--datasets`) and not only subjects: scans of one scanner resemble each other. The held-out scans of the list are whole datasets, too.
+
+**This concerns the networks T1Prep has now as well.** deepbet was built from 7837 images of 191 OpenNeuro datasets ([Fisch et al. 2024](https://doi.org/10.1016/j.compbiomed.2024.108845)), deepmriprep on the 685 scans of `openneuro_hd.csv`. On validation data from OpenNeuro they have the advantage new networks are denied, and a comparison between old and new is not fair to the new ones.
+
+What no tool here finds: one person scanned for two datasets under two names.
+
+## What else a training like this needs
+
+Points that are easy to miss, and what is done about them.
+
+| Point | Why it matters | Here |
+| --- | --- | --- |
+| **The head has to change its contrast with the brain** | `t1sim` keeps the real scan outside the brain. A random brain in a real T1w head teaches a brain extraction to find the seam | The scan outside the brain goes through a random curve of its intensities |
+| **The size of the brain** | libCAT scales every brain to 1813 ml before the segmentation networks. The anatomies of `t1sim` in template space are larger, 2064 to 2180 ml in eight. The networks are sensitive to it: the white matter the present network finds changed by 6 and 8% with the size on two anatomies | `affine` with `fit_size` |
+| **The brain mask of the input is never right** | A segmentation network that has only seen perfect masks is helpless with a rest of dura | `strip` moves the surface of the mask by random distances. It comes after the acquisition, so thick slices mix the cortex with the skull and not with zeros |
+| **Vessels and dura** | They are CSF in the ground truth. In a T1w image they look like grey matter, in a T2w image a vessel is black | An intensity of their own |
+| **Bright arteries** | The front end does not count an artery with inflow as brain. The middle cerebral arteries of one scan were tunnels in the brain of 0.4 ml | They are filled with CSF |
+| **Deep grey nuclei** | The ground truth reads them as mixtures of GM and WM. That is true of their T1w intensity only | An offset of their own per structure |
+| **Bias field before and after its correction** | The coarse network sees the image once uncorrected, the patch networks see it corrected | Up to 60% for `coarse`, up to 20% for `patches` |
+| **Denoised input** | T1Prep filters the scan before the networks see it | An SNR of up to 100, and one image in ten without noise |
+| **Age** | In the tables of deepmriprep-train about two thirds of the people are in their twenties | Six age groups from 5 years on |
+| **Failed segmentations** | A wrong anatomy with a perfect target is no noise but a bias | A quality check for every anatomy; those that fail are left out |
+
+What is not solved:
+
+- **Scans on OpenNeuro are usually defaced.** A brain extraction trained on them has rarely seen a face. Add scans with faces of your own: `t1sim-train bank scan1.nii.gz scan2.nii.gz --bank data/bank`.
+- **The networks learn the front end.** The target is what CAT-Surface's segmentation reads from a T1w scan, with its view of the deep grey nuclei. That is meant to be so, and it means that a validation against the same front end favours them.
+- **Contrast-agnostic costs accuracy on T1w.** SynthSeg reached a Dice of 0.88 where networks trained on real T1w scans reached 0.91, on the training domain of the latter. By default 45% of the images are T1w here. If T1w is all that matters, raise their share, or keep the present networks for it.
+- **No lesions.** There are no white matter hyperintensities yet; [below](#adding-an-augmentation-or-a-tissue) is how to add them. SynthSeg lost 3.9 Dice points on scans with lesions without them.
+
+## Contrasts
+
+An image is the sum of the tissue fractions times their intensities. `contrast` draws the intensities from one of these families:
+
+| Family | Order | Default share | Head |
+| --- | --- | --- | --- |
+| `scan` | That of the scan, give or take 10% | 20% | As in the scan |
+| `t1w` | CSF < GM < WM | 25% | Mostly as in the scan, with a random gamma |
+| `t2w` | WM < GM < CSF | 10% | Random |
+| `flair` | CSF < WM < GM | 10% | Random |
+| `pd` | GM and WM apart | 5% | Random |
+| `random` | Any | 30% | Random |
+
+GM and WM, and GM and CSF, always differ by at least 8% of the intensity of white matter: where a contrast is gone, its border cannot be learned from the image. There is no augmentation by a gamma of the finished image, which is common elsewhere: a gamma changes a voxel of two tissues into something that is not their mixture, and the target would be wrong ([Contrast](artefacts.md#contrast)).
+
+## Augmentations
+
+In the order of a scan. Every one has a random stream of its own, so switching one off leaves the others as they were.
+
+| Name | Does | Default | From |
+| --- | --- | --- | --- |
+| `mirror` | Left and right | 50% | |
+| `contrast` | See above | always | |
+| `texture` | Slow variation within GM and WM, and a fine grain | 70%, up to 6% and 4% | |
+| `affine` | Size, pose | always; 3 degrees, 4%; for the brain extraction 20 degrees, 12% | |
+| `deformation` | Smooth deformation of the anatomy | 80%, up to 3 mm | `t1sim.anatomy` |
+| `b0` | Distortion along the readout, with its change of the intensity | 30%, up to 1.5 mm | |
+| `bias` | Bias field | 90%, up to 60% | `t1sim.artefacts` |
+| `resolution` | Voxel size by a cut of k-space; thick slices | 85%, 0.7 to 1.5 mm; 20% with slices of 2 to 6 mm | |
+| `kspace` | Movement, ringing | 10% and 15% | `t1sim.kspace` |
+| `noise` | Rician or Gaussian noise on the grid of the acquisition | 90%, SNR 10 to 100 | `t1sim.artefacts` |
+| `strip` | Brain mask with errors | segmentation only | |
+| `background` | Air set to 0; skull-stripped input | brain extraction only | |
+| `field_of_view` | Less neck, less air, a border of zeros | brain extraction only | |
+
+The defaults were chosen by looking at the images and from what SynthSeg uses. They were not tuned: no network has been trained to the end with them.
+
+## The four tasks
+
+| Task | Networks | Architecture | Loss | Steps |
+| --- | --- | --- | --- | --- |
+| `box` | `brain_extraction_bbox_model` | LinkNet3d, 128^3 | Cross-entropy and Dice | 20000 |
+| `brain` | `brain_extraction_model` | LinkNet3d, 256^3 | Cross-entropy and Dice | 20000 |
+| `coarse` | `segmentation_model` | Unet3d, 224 x 256 x 224 | Mean absolute error of the label | 40000 |
+| `patches` | `segmentation_patch_0_model` to `_17_model` | Unet3d, 128^3, image and coarse label map | Mean absolute error of the label | 10000 volumes, 4 patches each |
+
+The architectures are not defined here. T1Prep has them as functions that run on several backends, and the training differentiates the very function T1Prep runs.
+
+**Patches.** T1Prep has 18 networks, one per place of the brain. By default one network is trained for all places and exported under all 18 names. `--specialise` trains 18, each on its places; start them from the shared one with `--init`, as deepmriprep-train does. The patches are cut from a whole simulated volume, because movement and ringing cannot be made in a patch.
+
+**Starting from the present networks.** `--init` takes any network file of T1Prep, e.g. the present `segmentation_model.safetensors`, which should save a good part of the training. Do not do it if the result is to be validated on OpenNeuro data: what the present network remembers comes along, and the exclusions do not reach it.
+
+## Adding an augmentation or a tissue
+
+An augmentation is a function in `augment.py`. The decorator gives it a stage (`anatomy`, `contrast`, `texture`, `space`, `coil`, `acquisition` or `image`) and its defaults, and nothing else has to be changed:
+
+```python
+@register("spikes", stage="acquisition", p=0.05, strength=(0.2, 1.0))
+def spikes(state: State, rng, strength):
+    """A wrong point of k-space: stripes over the whole image."""
+    spectrum = sp_fft.rfftn(state.image)
+    place = tuple(rng.integers(1, n // 2) for n in spectrum.shape)
+    spectrum[place] += _uniform(rng, strength) * np.abs(spectrum).max()
+    state.image = np.maximum(sp_fft.irfftn(spectrum, s=state.image.shape), 0).astype(np.float32)
+```
+
+A tissue needs an intensity in every family of contrasts, a value in the label map, and an augmentation that puts it into the anatomy. For white matter hyperintensities, in the settings:
+
+```json
+{"tissues": {"WMH": {"label": 3, "ranges": {"t1w": [0.55, 0.85], "t2w": [0.5, 0.95], "flair": [0.9, 1.2],
+                                            "pd": [0.7, 1.0], "random": [0.0, 1.0]}}},
+ "config": {"lesions": {"p": 0.5}}}
+```
+
+and in `augment.py`:
+
+```python
+@register("lesions", stage="anatomy", p=0.0, ...)
+def lesions(state: State, rng, ...):
+    share = ...                          # (X, Y, Z), 0 to 1: how much of the white matter of a voxel is lesion
+    state.anatomy = state.anatomy.with_tissue("WMH", 3, share)
+```
+
+- **`"label": 3`** teaches the networks to call a lesion white matter although it looks like grey matter. T1Prep can use such networks as they are.
+- **A class of its own** takes `"output": "tissues"`: the network then answers with a background and one class per tissue. That works for `coarse`, and T1Prep cannot use such a network yet.
+
+`tests/test_training_generator.py` does both with a made-up lesion. `matlab/mri_simulate.m` has a model of white matter hyperintensities that could be ported.
+
+## tinygrad
+
+The training runs on tinygrad alone: Metal on Apple silicon, CUDA or AMD elsewhere. T1Prep found that torch computes wrong results on Apple GPUs, silently, while another program uses the GPU, and that tinygrad's Metal kernels stayed exact under the same load. A training runs for days on a computer that somebody uses. torch is still a requirement of T1Prep and of the movement and the deformation in `t1sim`, which run in the workers on the CPU; the process that trains never loads it.
+
+- `t1sim-train benchmark --task coarse` says how long an update takes on the computer at hand, how long 10000 of them take, and whether the GPU computes the gradients of the CPU. Run it before anything else.
+- `BEAM=2 t1sim-train benchmark ...` lets tinygrad search for faster kernels. If that pays, train with it.
+- The log says how long the GPU waits for samples. If it waits, use more `--workers`.
+- `--crop 160` trains the coarse network on random cubes when the memory is not enough for the whole. The networks normalise over what they see, so a network trained on cubes sees other statistics in use; prefer the whole.
+
+## What was checked, and what was not
+
+Checked:
+
+| Claim | How |
+| --- | --- |
+| The networks see in the training what they see in use | The input of all four tasks against the arrays libCAT hands to its networks: equal to 2e-5 for the brain extraction, 2e-4 for the segmentation |
+| The simulated images look like scans to a network | T1Prep's present networks on images of two anatomies: brain masks with a Dice of 0.98 on the contrast of the scan; the coarse segmentation has a label error of 0.16 there, 0.59 on the FLAIR contrast and 0.87 on the T2w contrast |
+| The target is exact under any deformation | The image equals the mixture of the moved fractions to 2e-5 of the intensity of WM |
+| The gradients are right | tinygrad against torch, on the CPU, for the three losses: equal to 2e-5 of the largest |
+| A run can be stopped | Stopped and continued it ends with the weights of a run that was not |
+
+Not checked:
+
+- **No network has been trained to the end.** This was written on a computer without a GPU. Whether the result is better than the present networks, on T1w or on anything else, is open. `t1sim-train evaluate --task coarse --bank data/bank runs/coarse/ <T1Prep's model folder>` compares them on simulated held-out images; T1Prep's `make phantom` and real scans have the last word.
+- **Nothing was run on Apple silicon**, neither for speed nor for memory.
+- The numbers of steps, the learning rate and the ranges of the augmentations are starting points.
