@@ -369,7 +369,7 @@ def kspace(state: State, rng, motion, severity, ringing, strength, notch):
         state.image = np.maximum(k.add_ringing(state.image, ring), 0)
         return {"ringing": ring}
     move = k.resolve_motion({"severity": _uniform(rng, severity), "pe": int(rng.integers(3))}, grid, state.image.shape)
-    state.image, done = k.add_motion(state.image, move, grid, int(rng.integers(2 ** 31)), ringing=ring)
+    state.image, done = k.add_motion(state.image, move, grid, int(rng.integers(2 ** 31)), ringing=ring, quick=True)
     return {"motion": done["Severity"], "ringing": ring}
 
 

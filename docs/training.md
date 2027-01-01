@@ -6,12 +6,13 @@ Part of the [documentation of t1sim](../README.md#documentation).
 
 - [What this adds to t1sim](#what-this-adds-to-t1sim)
 - [Step by step](#step-by-step)
+- [How long it takes](#how-long-it-takes)
 - [Is a deformation of the anatomy useful?](#is-a-deformation-of-the-anatomy-useful)
 - [Keeping validation data out](#keeping-validation-data-out)
 - [What else a training like this needs](#what-else-a-training-like-this-needs)
 - [Contrasts](#contrasts)
 - [Augmentations](#augmentations)
-- [The four tasks](#the-four-tasks)
+- [The tasks](#the-tasks)
 - [Adding an augmentation or a tissue](#adding-an-augmentation-or-a-tissue)
 - [tinygrad](#tinygrad)
 - [What was checked, and what was not](#what-was-checked-and-what-was-not)
@@ -58,7 +59,7 @@ t1sim-train preview --task coarse --bank data/bank --out samples.png
 ```
 
 ```bash
-t1sim-train benchmark --task coarse
+t1sim-train benchmark --task coarse --precision both --beam 0 2
 ```
 
 ```bash
@@ -70,15 +71,15 @@ t1sim-train train --task brain --bank data/bank --run runs/brain
 ```
 
 ```bash
-t1sim-train train --task coarse --bank data/bank --run runs/coarse
+t1sim-train train --task coarse_half --bank data/bank --run runs/coarse_half
 ```
 
 ```bash
-t1sim-train export runs/coarse --out networks
+t1sim-train train --task coarse --init runs/coarse_half --bank data/bank --run runs/coarse
 ```
 
 ```bash
-t1sim-train train --task patches --coarse networks/segmentation_model.safetensors --bank data/bank --run runs/patches
+t1sim-train train --task patches --coarse runs/coarse --bank data/bank --run runs/patches
 ```
 
 ```bash
@@ -103,12 +104,36 @@ T1PREP_MODEL_DIR=$PWD/networks T1Prep sub-01_T1w.nii.gz
   | Task | GPU, training / with a validation | Per worker | Per waiting sample, up to two per worker |
   | --- | --- | --- | --- |
   | `box` | 0.2 / 0.3 GB | 1.3 GB | 0.02 GB |
-  | `brain` | 1.6 / 2.1 GB | 1.3 GB | 0.13 GB |
-  | `coarse` | 7.4 / 9.8 GB | 2.1 GB | 0.10 GB |
-  | `coarse`, `--crop 160` | 2.4 / 4.8 GB | 2.1 GB | 0.03 GB |
-  | `patches`, with the coarse network | 3.6 / 4.0 GB | 2.8 GB | 0.33 GB |
+  | `brain` | 1.3 / 1.8 GB | 1.3 GB | 0.13 GB |
+  | `coarse` | 5.2 / 7.6 GB | 2.1 GB | 0.10 GB |
+  | `patches`, with the coarse network | 3.3 / 3.7 GB | 2.8 GB | 0.33 GB |
 
-  With the 4 workers of the default the coarse task takes about 17 GB, and up to 27 GB during a validation, which starts workers of its own beside those that wait. If that is too much, use fewer `--workers` first, then `--crop`. The numbers of the GPU are those tinygrad plans, not measured on a Mac; `t1sim-train benchmark` prints what is in use there.
+  The numbers of the GPU are those tinygrad plans, for half precision; for the first version of the coarse network they were 7.4 GB, and a Mac used 7.3 GB. `--precision single` needs 9.5 / 11.9 GB for `coarse`. If the memory is not enough, use fewer `--workers`; by default they are half the processors, 8 at most, and as many as fit into half the memory with 3 GB each. The first validation makes its images with workers of its own; they are kept in the folder of the run until it is finished, 3.6 GB for `coarse` and 12 GB for `patches`.
+
+## How long it takes
+
+**A step is one update of the weights from one new image.** There is no fixed set of augmented images. Every image is simulated for its step, from the next anatomy in a shuffled order, with a contrast, deformation, bias field, resolution and noise of its own, and never used again. For `patches` a step is one simulated volume, of which 4 patches give 4 updates.
+
+| Task | Steps | Images per anatomy, for 448 | Operations per update | Loaded from memory | CPU time per image |
+| --- | --- | --- | --- | --- | --- |
+| `box` | 20000 | 45 | 27 billion | 0.02 TB | 0.6 s |
+| `brain` | 20000 | 45 | 215 billion | 0.13 TB | 3.8 s |
+| `coarse_half` | 40000 | 89 | 329 billion | 0.17 TB | 0.6 s |
+| `coarse` | 15000 | 33 | 2630 billion | 1.33 TB | 7.1 s |
+| `patches` | 10000, 4 updates each | 22 | 432 billion | 0.22 TB | 14 s |
+
+The time of a run is the steps times the larger of two times: that of the updates on the GPU, which `t1sim-train benchmark` measures, and the CPU time per image divided by the number of workers. The CPU times are those of one core of a server; the log of a run has the real ones. The network that sees the most is the slowest by far: the volume of `coarse` has 6 times as many voxels as a patch.
+
+**Half the resolution first.** `coarse_half` trains the network of `coarse` at 1.5 mm, where an update costs an eighth, and `coarse` goes on from there with `--init`. What a contrast is, and where things are in a brain, can be learned at 1.5 mm. This is measured on a small scale only: small networks, 1.5 mm after 3 mm, five anatomies to train on, a third of the operations spent at the low resolution. The label error on three other anatomies in three contrasts, for two choices of the anatomies:
+
+| | Full resolution only | Half the resolution first |
+| --- | --- | --- |
+| 120 updates, or as many operations | 0.526 / 0.475 | 0.480 / 0.473 |
+| 240 updates, or as many operations | 0.489 / 0.467 | 0.457 / 0.427 |
+
+For the same work the first stage was better four times out of four, and with half the work it was as good as the full resolution alone. These are very short trainings; whether the same holds for long ones was not measured.
+
+**The numbers of steps are not tuned.** deepmriprep-train makes about 41000 updates (60 epochs of 685 scans) for its coarse network, and 40000 was the default here before there was a first stage. 15000 after 40000 at half the resolution are half of that work. Whether that is enough shows `validation.csv`: if the error still falls at the end, go on with `--init runs/coarse` in a new folder; without the first stage take `--steps 40000`.
 
 ## Is a deformation of the anatomy useful?
 
@@ -218,20 +243,21 @@ In the order of a scan. Every one has a random stream of its own, so switching o
 
 The defaults were chosen by looking at the images and from what SynthSeg uses. They were not tuned: no network has been trained to the end with them.
 
-## The four tasks
+## The tasks
 
 | Task | Networks | Architecture | Loss | Steps |
 | --- | --- | --- | --- | --- |
 | `box` | `brain_extraction_bbox_model` | LinkNet3d, 128^3 | Cross-entropy and Dice | 20000 |
 | `brain` | `brain_extraction_model` | LinkNet3d, 256^3 | Cross-entropy and Dice | 20000 |
-| `coarse` | `segmentation_model` | Unet3d, 224 x 256 x 224 | Mean absolute error of the label | 40000 |
+| `coarse_half` | None: what `coarse` starts from | Unet3d, 112 x 128 x 112 | Mean absolute error of the label | 40000 |
+| `coarse` | `segmentation_model` | Unet3d, 224 x 256 x 224 | Mean absolute error of the label | 15000 |
 | `patches` | `segmentation_patch_0_model` to `_17_model` | Unet3d, 128^3, image and coarse label map | Mean absolute error of the label | 10000 volumes, 4 patches each |
 
 The architectures are not defined here. T1Prep has them as functions that run on several backends, and the training differentiates the very function T1Prep runs.
 
-**Patches.** T1Prep has 18 networks, one per place of the brain. By default one network is trained for all places and exported under all 18 names. `--specialise` trains 18, each on its places; start them from the shared one with `--init`, as deepmriprep-train does. The patches are cut from a whole simulated volume, because movement and ringing cannot be made in a patch.
+**Patches.** T1Prep has 18 networks, one per place of the brain. By default one network is trained for all places and exported under all 18 names. `--specialise` trains 18, each on its places; start them from the shared one with `--init`, as deepmriprep-train does. The shared one starts from the coarse network, which has the same architecture and knows the contrasts; the coarse label map, its second input, counts for nothing at first. The patches are cut from a whole simulated volume, because movement and ringing cannot be made in a patch.
 
-**Starting from the present networks.** `--init` takes any network file of T1Prep, e.g. the present `segmentation_model.safetensors`, which should save a good part of the training. Do not do it if the result is to be validated on OpenNeuro data: what the present network remembers comes along, and the exclusions do not reach it.
+**Starting from the present networks.** `--init` takes any network file of T1Prep, e.g. the present `segmentation_model.safetensors`, which should save a good part of the training. Do not do it if the result is to be validated on OpenNeuro data: what the present network remembers comes along, and the exclusions do not reach it. The same goes for a file of T1Prep as the `--coarse` of the patches.
 
 ## Adding an augmentation or a tissue
 
@@ -273,10 +299,11 @@ def lesions(state: State, rng, ...):
 
 The training runs on tinygrad alone: Metal on Apple silicon, CUDA or AMD elsewhere. T1Prep found that torch computes wrong results on Apple GPUs, silently, while another program uses the GPU, and that tinygrad's Metal kernels stayed exact under the same load. A training runs for days on a computer that somebody uses. torch is still a requirement of T1Prep and of the movement and the deformation in `t1sim`, which run in the workers on the CPU; the process that trains never loads it.
 
-- `t1sim-train benchmark --task coarse` says how long an update takes on the computer at hand, how long 10000 of them take, and whether the GPU computes the gradients of the CPU. Run it before anything else.
-- `BEAM=2 t1sim-train benchmark ...` lets tinygrad search for faster kernels. If that pays, train with it.
-- The log says how long the GPU waits for samples. If it waits, use more `--workers`.
-- `--crop 160` trains the coarse network on random cubes when the [memory](#step-by-step) is not enough for the whole; `--size 160` is the same for the benchmark. The networks normalise over what they see, so a network trained on cubes sees other statistics in use; prefer the whole.
+- **Measure first.** `t1sim-train benchmark --task coarse --precision both --beam 0 2` times an update in every combination on the computer at hand, and compares the GPU with the CPU. `--beam 2` lets tinygrad search for faster kernels; the search takes minutes the first time and is kept on disk. Train with the fastest.
+- **Half precision** is the default. The volumes inside the network are kept in 16 bits; the weights, their gradients, the norms and the loss in 32. On the CPU the gradients correlate with those in single precision by 0.99999 (Unet3d) and 0.9998 (LinkNet3d); the largest difference the benchmark prints is then up to about 1e-2 of the largest gradient, and 1e-3 or less in single precision. Validations and the exported networks are in single precision.
+- **Derivatives.** tinygrad differentiates a 3 x 3 x 3 convolution and an instance norm correctly but at twice the cost: `engine.py` gives it their derivatives. An update of the coarse network takes 2630 billion operations instead of 4250, close to the 2400 of the convolutions alone, and loads 1.3 TB from memory instead of 3.7.
+- **The log** says how long the GPU waits for samples. If it waits, use more `--workers`.
+- **No training on parts of the volume.** U-Nets are often trained on cubes, which are cheap. These networks normalise over the whole volume they see, and a cube has other statistics than a brain with the background around it: networks trained on cubes had an error of 0.7 to 1.3 on whole volumes where one trained on whole volumes had 0.33 for the same number of computed voxels, and still 0.61 after a last fifth on whole volumes (small networks, 3 mm voxels).
 
 ## What was checked, and what was not
 
@@ -284,14 +311,14 @@ Checked:
 
 | Claim | How |
 | --- | --- |
-| The networks see in the training what they see in use | The input of all four tasks against the arrays libCAT hands to its networks: equal to 2e-5 for the brain extraction, 2e-4 for the segmentation |
+| The networks see in the training what they see in use | The input of the four tasks that train a network of T1Prep against the arrays libCAT hands to its networks: equal to 2e-5 for the brain extraction, 2e-4 for the segmentation |
 | The simulated images look like scans to a network | T1Prep's present networks on images of two anatomies: brain masks with a Dice of 0.98 on the contrast of the scan; the coarse segmentation has a label error of 0.16 there, 0.59 on the FLAIR contrast and 0.87 on the T2w contrast |
 | The target is exact under any deformation | The image equals the mixture of the moved fractions to 2e-5 of the intensity of WM |
-| The gradients are right | tinygrad against torch, on the CPU, for the three losses: equal to 2e-5 of the largest |
+| The gradients are right | tinygrad against torch, on the CPU, for the three losses: equal to 2e-5 of the largest. Half against single precision: a correlation of 0.9998 or more |
 | A run can be stopped | Stopped and continued it ends with the weights of a run that was not |
 
 Not checked:
 
 - **No network has been trained to the end.** This was written on a computer without a GPU. Whether the result is better than the present networks, on T1w or on anything else, is open. `t1sim-train evaluate --task coarse --bank data/bank runs/coarse/ <T1Prep's model folder>` compares them on simulated held-out images; T1Prep's `make phantom` and real scans have the last word.
-- **Nothing was run on Apple silicon**, neither for speed nor for memory.
+- **Apple silicon was measured once**, with the first version and for `coarse` only: 7.8 s per update, 7.3 GB, and gradients that differ from those of the CPU by 4.4e-4 of the largest, for a reason that was not found. Half precision and the new derivatives have not run on a Mac yet; `t1sim-train benchmark` checks their gradients against the CPU before it is worth starting a run.
 - The numbers of steps, the learning rate and the ranges of the augmentations are starting points.

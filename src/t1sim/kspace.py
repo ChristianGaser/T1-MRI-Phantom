@@ -622,6 +622,68 @@ def _resample(work: torch.Tensor, mat: np.ndarray) -> torch.Tensor:
     return result.view(nx, ny, nz)
 
 
+def _resample_passes(work: torch.Tensor, mat: np.ndarray) -> torch.Tensor:
+    """:func:`_resample` in three passes along one axis each.
+
+    A rotation by less than a right angle is a product of three matrices that
+    change one coordinate each, so 3 x 6 points do what 216 do above, in a
+    twentieth of the time.  The values differ a little, for the volume is
+    interpolated three times.  They are not less accurate: rotated there and
+    back, a head came out with the same error.  It is meant for the few
+    degrees a head moves: at 45 the passes between lose what is near the
+    border of the volume.
+    """
+    rest, passes = np.array(mat, dtype=np.float64), []
+    for axis in (2, 1, 0):
+        step = np.eye(4)
+        step[axis] = rest[axis]
+        passes.append((axis, rest[axis].tolist()))
+        rest = rest @ np.linalg.inv(step)
+
+    # the kernel at 16384 places between two voxels, and at the next voxel
+    count = 1 << 14
+    places = torch.arange(count + 1, dtype=torch.float64) / count
+    table = _sinc_weights(torch.full((count + 1,), _POINTS), places, 3 * _POINTS)[1]
+    table[count] = torch.roll(table[0], 1)
+    table = table.to(work.device, work.dtype)
+    for axis, row in reversed(passes):
+        work = _resample_axis(work, axis, row, table)
+    return work.contiguous()
+
+
+def _resample_axis(work: torch.Tensor, axis: int, row: list, table: torch.Tensor) -> torch.Tensor:
+    """Interpolate along *axis* at ``row @ (x, y, z, 1)``, with the kernel of a *table*."""
+    dtype, device = work.dtype, work.device
+    first_other, second_other = (a for a in range(3) if a != axis)
+    work = work.movedim(axis, -1)
+    rows, columns, size = work.shape
+    pad = _POINTS // 2
+    windows = torch.nn.functional.pad(work, (pad, pad)).reshape(-1).unfold(0, _POINTS, 1)
+    along, column = torch.arange(size, device=device), torch.arange(columns, device=device)
+    result = torch.empty(rows, columns, size, dtype=dtype, device=device)
+    chunk = max(1, 4 * _CHUNK // (columns * size))
+    for start in range(0, rows, chunk):
+        line = torch.arange(start, min(start + chunk, rows), device=device)
+        shift = (row[first_other] * line.to(dtype)[:, None, None]
+                 + row[second_other] * column.to(dtype)[None, :, None]
+                 + ((row[axis] - 1) * along.to(dtype) + row[3]))
+        index = along.expand(shift.shape).reshape(-1)
+        begin = ((line[:, None] * columns + column) * (size + 2 * pad))[:, :, None].expand(shift.shape).reshape(-1)
+        shift = shift.reshape(-1)
+        below = torch.floor(shift)
+        position = index + below.long()
+        weights = table.index_select(0, ((shift - below) * (len(table) - 1) + 0.5).long())
+        # at the border the points beyond it are left out
+        border = torch.nonzero((position < pad) | (position >= size - pad)).squeeze(1)
+        weights[border] = _sinc_weights(index[border], shift[border], size)[1]
+        points = windows.index_select(0, begin + position.clamp(-1, size - 1) + (_FIRST_TAP + pad))
+        value = (points * weights).sum(dim=1)
+        coordinate = index.to(dtype) + shift
+        value[(coordinate < -_FOV) | (coordinate > size - 1 + _FOV)] = 0
+        result[line] = value.view(len(line), columns, size)
+    return result.movedim(-1, axis)
+
+
 # ---------------------------------------------------------------------------
 # the place of the image
 # ---------------------------------------------------------------------------
@@ -793,7 +855,7 @@ def sample_motion(motion: dict, seed):
 
 
 def apply_motion(volume, pose, motion: dict, affine, ringing: dict | None = None, *,
-                 events=None, subtract_mean: bool = True, recentre: bool = True):
+                 events=None, subtract_mean: bool = True, recentre: bool = True, quick: bool = False):
     """Corrupt a volume with a given pose time course: the motion without its chance.
 
     k-space is assembled from the phase-encoding lines of moved copies of the
@@ -829,6 +891,8 @@ def apply_motion(volume, pose, motion: dict, affine, ringing: dict | None = None
             none (0.005, 0.03 and 0.04 voxels left by an independent
             measure).  Only the translation is removed.  False gives the
             image as ``mri_simulate.m`` makes it.
+        quick: Rotate in three passes along the axes, which takes a twentieth
+            of the time and gives nearly the same image; the training does.
 
     Returns:
         The image with the movement artefacts, the type of ``volume``, and
@@ -905,7 +969,8 @@ def apply_motion(volume, pose, motion: dict, affine, ringing: dict | None = None
 
     kspace = None
     for rotation, members in groups.items():
-        moved = _resample(work, _rotation(rotation, affine, work.shape)) if any(rotation) else work
+        turn = _resample_passes if quick else _resample
+        moved = turn(work, _rotation(rotation, affine, work.shape)) if any(rotation) else work
         part = torch.fft.fftn(moved)
         del moved
         # only the lines of these blocks are taken, the others get a gain of 0
@@ -933,7 +998,7 @@ def apply_motion(volume, pose, motion: dict, affine, ringing: dict | None = None
 
 
 def add_motion(volume, motion: dict | None, affine, seed, ringing: dict | None = None, *,
-               recentre: bool = True):
+               recentre: bool = True, quick: bool = False):
     """Add movement artefacts, and the ringing that shares their k-space.
 
     :func:`sample_motion` and :func:`apply_motion` in one call.
@@ -948,6 +1013,7 @@ def add_motion(volume, motion: dict | None, affine, seed, ringing: dict | None =
         ringing: The options :func:`resolve_ringing` returns, or None.
         recentre: Keep the image on the unmoved object (see
             :func:`apply_motion`).
+        quick: Rotate in three passes (see :func:`apply_motion`).
 
     Returns:
         The image with the artefacts, the type of ``volume``, and the
@@ -956,7 +1022,7 @@ def add_motion(volume, motion: dict | None, affine, seed, ringing: dict | None =
     if motion is None:
         return add_ringing(volume, ringing), None
     pose, events = sample_motion(motion, seed)
-    return apply_motion(volume, pose, motion, affine, ringing, events=events, recentre=recentre)
+    return apply_motion(volume, pose, motion, affine, ringing, events=events, recentre=recentre, quick=quick)
 
 
 # ---------------------------------------------------------------------------

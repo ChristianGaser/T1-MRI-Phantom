@@ -43,28 +43,32 @@ def preview(settings: train.Settings, path, count: int = 8) -> Path:
     return Path(path)
 
 
-def benchmark(task: str, repeats: int = 5, device: str = None, size: int = 0, report=print) -> dict:
-    """Time the steps of a training, and check the device against the CPU.
+def benchmark(task: str, repeats: int = 5, device: str = None, size: int = 0, precision: str = "half", beam: int = 0,
+              check: bool = True, report=print) -> dict:
+    """Time the updates of a training, and check the device against the CPU.
 
     The check uses a cube of 64 voxels: the first loss, and the gradient of
-    every weight, which the first moment of the optimiser holds after one step.
-    ``BEAM=2`` in the environment lets tinygrad look for faster kernels, at the
-    price of a longer start.
+    every weight, which the first moment of the optimiser holds after one step,
+    against those of the CPU in single precision.
 
     Args:
         task: One of :data:`t1sim.training.tasks.TASKS`.
-        repeats: Steps that are timed, after two that are not.
+        repeats: Updates that are timed, after two that are not.
         device: Device of tinygrad; None for its default.
         size: Edge of a cube instead of the input of the network.
+        precision: ``"half"`` or ``"single"``.
+        beam: Width of tinygrad's search for faster kernels; 0 for none.
+        check: Also compare with the CPU.
         report: Called with every line.
 
     Returns:
-        ``device``, ``seconds`` per step, ``started``, the seconds of the first
-        two, ``memory`` in GB, ``loss_error`` and ``gradient_error``.
+        ``device``, ``seconds`` per update, ``started``, the seconds of the
+        first two, ``memory`` in GB, and with the check ``loss_error`` and
+        ``gradient_error``.
     """
     if task not in tasks.TASKS:
         raise ValueError(f"the tasks are {', '.join(tasks.TASKS)}, not {task!r}")
-    of = tasks.TASKS[task]
+    of, half = tasks.TASKS[task], precision == "half"
     rng, weights = np.random.default_rng(0), networks.new(seed=0, **of.network)
 
     def data(shape):
@@ -74,30 +78,29 @@ def benchmark(task: str, repeats: int = 5, device: str = None, size: int = 0, re
     small = data((of.input_shape[0], 64, 64, 64))
     shape = (of.input_shape[0], *(size,) * 3) if size else of.input_shape
     x, y = data(shape)
-    engine = Engine(of.network["arch"], weights, of.loss, device)
+    engine = Engine(of.network["arch"], weights, of.loss, device, half, beam)
     began = time.time()
     for _ in range(2):
         engine.step(x, y, 1e-3)
     started, began = time.time() - began, time.time()
     for _ in range(repeats):
         engine.step(x, y, 1e-3)
-    seconds = (time.time() - began) / repeats
-    voxels = "x".join(map(str, shape[1:]))
-    report(f"{task} on {engine.device}: {seconds:.2f} s per update of {voxels} voxels, the first two took "
-           f"{started:.0f} s; 10000 updates take {seconds * 10000 / 3600:.1f} h, if the workers keep up; "
-           f"{engine.memory():.1f} GB in use")
+    seconds, voxels = (time.time() - began) / repeats, "x".join(map(str, shape[1:]))
+    report(f"{task} on {engine.device}, {precision} precision, beam {beam}: {seconds:.2f} s per update of {voxels} "
+           f"voxels, the first two took {started:.0f} s, {engine.memory():.1f} GB in use")
     out = {"device": engine.device, "seconds": seconds, "started": started, "memory": engine.memory()}
-    if engine.device != "CPU":
-        states = {}
-        for where in (device, "CPU"):
-            tested = Engine(of.network["arch"], weights, of.loss, where)
-            states[where] = (tested.step(*small, 1e-3), {k: v for k, v in tested.state().items() if k.startswith("m/")})
-        (loss, found), (expected, truth) = states[device], states["CPU"]
+    if check and (engine.device != "CPU" or half):
+        del engine
+        states = []
+        for where, how in ((device, half), ("CPU", False)):
+            tested = Engine(of.network["arch"], weights, of.loss, where, how)
+            states.append((tested.step(*small, 1e-3), {k: v for k, v in tested.state().items() if k.startswith("m/")}))
+        (loss, found), (expected, truth) = states
         largest = max(float(np.abs(v).max()) for v in truth.values())
         out["loss_error"] = abs(loss - expected)
         out["gradient_error"] = max(float(np.abs(found[k] - v).max()) for k, v in truth.items()) / largest
-        report(f"against the CPU: the loss is {out['loss_error']:.1e} apart, the gradients {out['gradient_error']:.1e} "
-               "of the largest one")
+        report(f"against the CPU in single precision: the loss is {out['loss_error']:.1e} apart, the gradients "
+               f"{out['gradient_error']:.1e} of the largest one")
     return out
 
 
@@ -114,21 +117,14 @@ def compare(settings: train.Settings, sources: list, split: str = "val", report=
     Returns:
         Source -> the :func:`~t1sim.training.train.summary` of its errors.
     """
-    from .export import networks_of
-
     task = tasks.TASKS[settings.task]
     files = train.spread([p for p, _ in bank.index(settings.bank, task.kind, split)], settings.cases)
     if not files:
         raise ValueError(f"no anatomies of the group {split!r} in {settings.bank}")
     out = {}
     for source in map(Path, sources):
-        source_file = source / "best.safetensors" if source.is_dir() else source
-        if source_file.is_file() and source_file.name in ("best.safetensors", "last.safetensors"):
-            found, _ = networks_of(source_file)
-            weights = [found[name] for name in task.networks]
-        else:
-            paths = [source / f"{name}.safetensors" for name in task.networks] if source.is_dir() else [source]
-            weights = [networks.read(path)[1] for path in paths]
+        found = train.weights_at(source, settings.task)
+        weights = [found[i] for i in sorted(found)]
         engine = Engine(task.network["arch"], weights[0], task.loss, settings.device)
         patches = None
         if settings.task == "patches":

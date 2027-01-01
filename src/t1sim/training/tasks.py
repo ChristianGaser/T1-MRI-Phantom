@@ -1,7 +1,9 @@
 """The tasks: what every network of T1Prep sees and what it is to answer.
 
 T1Prep and CAT-Surface run 21 networks, two of deepbet and 19 of deepmriprep.
-There are four tasks:
+There are four tasks, and ``coarse_half``, which is ``coarse`` at half the
+resolution: an eighth of the work, to learn there what does not need more, and
+no network of T1Prep.
 
 ============ ============================== ================ ===============================
 Task         Networks                       Input            Answer
@@ -190,6 +192,8 @@ class Task:
         prepare: ``(state, rng) -> (x, y)``.
         steps: Length of a run by default, a starting point.
         config: Options of the augmentations, over their defaults.
+        factor: Size of the voxels of the anatomy it is simulated from, in those of the bank
+            (:meth:`t1sim.training.bank.Anatomy.reduced`).
     """
 
     name: str
@@ -203,6 +207,7 @@ class Task:
     prepare: Callable
     steps: int
     config: dict = field(default_factory=dict)
+    factor: int = 1
 
 
 #: A brain in template space, with the size libCAT gives it, stripped with errors.
@@ -221,11 +226,13 @@ _EXTRACTION = {
 
 TASKS = {task.name: task for task in (
     Task("box", ("brain_extraction_bbox_model",), "bet", "brain", None, {"arch": "linknet3d"},
-         (1, BOX_SIZE, BOX_SIZE, BOX_SIZE), "brain", prepare_box, 20000, _EXTRACTION),
+         (1, BOX_SIZE, BOX_SIZE, BOX_SIZE), "brain", prepare_box, 20000, _EXTRACTION, factor=2),
     Task("brain", ("brain_extraction_model",), "bet", "brain", None, {"arch": "linknet3d"},
          (1, BRAIN_SIZE, BRAIN_SIZE, BRAIN_SIZE), "brain", prepare_brain, 20000, _EXTRACTION),
+    Task("coarse_half", (), "seg", "label", None, {"arch": "unet3d", "n_in": 1},
+         (1, *(n // 2 for n in COARSE)), "label", prepare_segmentation, 40000, _SEGMENTATION, factor=3),
     Task("coarse", ("segmentation_model",), "seg", "label", COARSE, {"arch": "unet3d", "n_in": 1},
-         (1, *COARSE), "label", prepare_segmentation, 40000, _SEGMENTATION),
+         (1, *COARSE), "label", prepare_segmentation, 15000, _SEGMENTATION),
     # A step is a volume here, with several updates.  libCAT corrects the bias field between the coarse
     # network and the patches
     Task("patches", tuple(f"segmentation_patch_{i}_model" for i in range(N_PATCH_MODELS)), "seg", "label", None,

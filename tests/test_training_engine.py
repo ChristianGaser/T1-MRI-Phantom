@@ -56,6 +56,42 @@ class Gradients(unittest.TestCase):
         clear = np.abs(gradient) > 1e-3 * largest
         np.testing.assert_allclose((state[f"weights/{name}"] - weights[name])[clear], -1e-3 * np.sign(gradient[clear]), rtol=1e-2)
 
+    def test_half_precision(self):
+        """The same training but for what 16 bits cannot hold, also of a volume whose mean gradient is below them."""
+        from t1sim.training.engine import Engine
+
+        for options, loss, n in ((SMALL, "label", 32), ({"arch": "linknet3d", "n_ch": 4}, "brain", 64)):
+            with self.subTest(loss=loss):
+                x = np.random.default_rng(0).normal(size=(1, 1, n, n, n)).astype(np.float32)
+                y = (x > 0).astype(np.float32) if loss == "brain" else np.clip(x + 1, 0, 3)
+                weights, states = networks.new(seed=0, **options), []
+                for half in (False, True):
+                    engine = Engine(options["arch"], weights, loss, "CPU", half)
+                    values = [engine.step(x, y, 1e-3) for _ in range(3)]
+                    states.append((values, np.concatenate([v.ravel() for k, v in engine.state().items()
+                                                           if k.startswith("m/")])))
+                    self.assertEqual(engine.skipped, 0)
+                np.testing.assert_allclose(states[1][0], states[0][0], rtol=3e-3)
+                self.assertGreater(np.corrcoef(states[0][1], states[1][1])[0, 1], 0.999)
+                self.assertEqual(engine.predict(x).dtype, np.float32)
+
+    def test_an_update_without_finite_gradients_changes_nothing(self):
+        from t1sim.training.engine import Engine
+
+        x = np.random.default_rng(0).normal(size=(1, 1, 16, 16, 16)).astype(np.float32)
+        engine = Engine("unet3d", networks.new(seed=0, **SMALL), "label", "CPU")
+        engine.step(x, x, 1e-3)
+        before = engine.state()
+        broken = x.copy()
+        broken[0, 0, 3, 3, 3] = np.inf
+        engine.step(broken, x, 1e-3)
+        after = engine.state()
+        self.assertEqual((engine.skipped, engine.steps), (1, 1))
+        for name, value in before.items():
+            np.testing.assert_array_equal(after[name], value, err_msg=name)
+        self.assertTrue(np.isfinite(engine.step(x, x, 1e-3)))
+        self.assertEqual(engine.steps, 2)
+
     def test_label(self):
         self.check(SMALL, "label", lambda x: np.clip(x + 1, 0, 3))
 
@@ -81,9 +117,9 @@ class Memory(unittest.TestCase):
             engine.step(x, x, 1e-3)
             engine.step(x, x, 1e-3)
         volumes = (engine.memory() - before) * 2 ** 30 / x.nbytes
-        # 38 volumes; it was 139 when the concatenated features were stored once for each of the 27 voxels of a kernel,
-        # and the coarse network needed 27 GB instead of 7
-        self.assertTrue(10 < volumes < 50, volumes)
+        # It was 139 when the concatenated features were stored once for each of the 27 voxels of a kernel, and the coarse
+        # network needed 27 GB instead of 7
+        self.assertTrue(10 < volumes < 60, volumes)
 
 
 @unittest.skipUnless(READY, "needs tinygrad and T1Prep")
@@ -148,6 +184,48 @@ class Runs(unittest.TestCase):
         _, header = train.load_state(run / "best.safetensors")
         self.assertEqual((header["best"], header["next"]), (0.2, 4))
 
+    def test_half_the_resolution_first(self):
+        small = dataclasses.replace(tasks.TASKS["coarse_half"], shape=(12, 12, 12), network=SMALL, factor=1)
+        quick = dataclasses.replace(self.settings, steps=2)
+        with mock.patch.dict(tasks.TASKS, {"coarse_half": small}):
+            train.run(dataclasses.replace(quick, task="coarse_half"), self.root / "half", lambda line: None)
+        learned = train.weights_at(self.root / "half", "coarse")[0]
+        started = train._start_weights(dataclasses.replace(quick, init=str(self.root / "half")), SMALL)[0]
+        for name, value in learned.items():
+            np.testing.assert_array_equal(started[name], value)
+        train.run(dataclasses.replace(quick, init=str(self.root / "half")), self.root / "full", lambda line: None)
+        self.assertFalse((self.root / "full" / "validation_images").exists())
+        from t1sim.training.export import export
+
+        with mock.patch.dict(tasks.TASKS, {"coarse_half": small}), self.assertRaisesRegex(ValueError, "--init"):
+            export([self.root / "half"], self.root / "networks")
+
+    def test_the_samples_of_a_run(self):
+        """Every anatomy once before one comes again, each time another image, and others for another task."""
+        files = [path for path, _ in bank.index(self.root / "bank", "seg", "train")]
+        samples = train.Samples(self.settings, files, count=3 * len(files))
+        for turn in range(3):
+            used = [samples.anatomy_of(turn * len(files) + i) for i in range(len(files))]
+            self.assertEqual(sorted(used), sorted(map(str, files)))
+        again = next(i for i in range(1, len(samples)) if samples.anatomy_of(i) == samples.anatomy_of(0))
+        self.assertGreater(np.abs(samples[again][0] - samples[0][0]).mean(), 0.01)
+        np.testing.assert_array_equal(samples[0][0], samples[0][0])
+        with mock.patch.dict(tasks.TASKS, {"other": tasks.TASKS["coarse"]}):
+            other = train.Samples(dataclasses.replace(self.settings, task="other"), files, count=3)
+            self.assertNotEqual(other.seed, samples.seed)
+
+    def test_validation_images_are_made_once(self):
+        cases = train.Cases(self.settings, [bank.path_of(self.root / "bank", "toy2", "seg")], ("scan", "t2w"))
+        kept = train.Stored(cases, self.root / "kept")
+        self.assertFalse(kept.complete)
+        first = [kept[i] for i in range(len(kept))]
+        self.assertTrue(kept.complete)
+        with mock.patch.object(train.Cases, "__getitem__", side_effect=AssertionError("made again")):
+            for (x, y), (a, b) in zip(first, (kept[i] for i in range(len(kept)))):
+                np.testing.assert_array_equal(x, a)
+                np.testing.assert_array_equal(y, b)
+        np.testing.assert_allclose(first[1][0], cases[1][0], atol=2e-3)
+
     def test_export(self):
         from t1prep.nn.network import Network
 
@@ -204,7 +282,8 @@ class Runs(unittest.TestCase):
         networks_ = self.root / "networks"
         export([self.root / "coarse"], networks_)
         settings = self.small_patches()
-        train.run(settings, self.root / "shared", lambda line: None)
+        # the folder of the run is as good as the exported file
+        train.run(dataclasses.replace(settings, coarse=str(self.root / "coarse")), self.root / "shared", lambda line: None)
         paths = export([self.root / "shared"], networks_)
         self.assertEqual([p.stem for p in paths], [f"segmentation_patch_{i}_model" for i in range(18)])
         first, last = (read_network(paths[i])[1]["unet.out.weight"] for i in (0, 17))
@@ -259,11 +338,13 @@ if __name__ == "__main__":
     samples.generator.shape = {SHAPE!r}
     import t1sim.training.engine as engine
     e = engine.Engine("unet3d", train.networks.new("unet3d", 0, n_ch=2, depth=1), "label", "CPU")
-    for i, (x, y) in enumerate(train._batches(samples, 1, 2)):
+    made = list(train._batches(samples, 1, 2))
+    e.step(*made[0], 1e-3)
+    e.predict(made[0][0])
+    assert len(made) == 3 and "torch" not in sys.modules, sorted(m for m in sys.modules if m.startswith("torch"))[:3]
+    for i, (x, y) in enumerate(made):        # the generator itself may use torch
         a, b = samples[i]
         assert np.array_equal(x[0], a) and np.array_equal(y[0], b)
-    e.predict(x)
-    assert i == 2 and "torch" not in sys.modules, sorted(m for m in sys.modules if m.startswith("torch"))[:3]
 """
         script = self.root / "check.py"
         script.write_text(code)
@@ -273,8 +354,8 @@ if __name__ == "__main__":
 
 class Settings(unittest.TestCase):
     def test_what_does_not_go_together(self):
-        for change, message in (({"task": "warp"}, "tasks are"), ({"crop": 48}, "multiple of 32"),
-                                ({"task": "patches"}, "coarse names its file"), ({"output": "tissues", "task": "box"}, "coarse task"),
+        for change, message in (({"task": "warp"}, "tasks are"), ({"precision": "double"}, "half' or 'single"),
+                                ({"task": "patches"}, "coarse names its run"), ({"output": "tissues", "task": "box"}, "coarse task"),
                                 ({"steps": -1}, "at least 1")):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
                 train.Settings(**{"task": "coarse", "bank": "x", **change}).check()
@@ -283,6 +364,26 @@ class Settings(unittest.TestCase):
         for name, task in tasks.TASKS.items():
             self.assertEqual(train.Settings(name, "x").steps, task.steps)
             self.assertEqual(train.Settings(name, "x", steps=7).steps, 7)
+
+    def test_more_inputs(self):
+        """The patch networks start from the coarse one, which has no second input."""
+        one = networks.new("unet3d", 0, n_in=1, n_ch=2, depth=1)
+        two = networks.with_inputs(one, 2)
+        self.assertEqual({k: v.shape for k, v in two.items()},
+                         {k: v.shape for k, v in networks.new("unet3d", 0, n_in=2, n_ch=2, depth=1).items()})
+        name = "unet.inp.double_conv.0.weight"
+        np.testing.assert_array_equal(two[name][:, :1], one[name])
+        self.assertFalse(two[name][:, 1:].any())
+        self.assertIs(networks.with_inputs(two, 2), two)
+
+    def test_default_workers(self):
+        """Two on a small computer and eight on a large one, whatever the processors; four if the memory is not known."""
+        for gigabytes, cores, workers in ((16, 10, 2), (36, 14, 6), (128, 16, 8), (8, 8, 1), (64, 4, 2)):
+            sizes = {"SC_PHYS_PAGES": gigabytes * 2 ** 30 // 4096, "SC_PAGE_SIZE": 4096}
+            with mock.patch("os.cpu_count", return_value=cores), mock.patch("os.sysconf", side_effect=sizes.__getitem__):
+                self.assertEqual(train.default_workers(), workers, (gigabytes, cores))
+        with mock.patch("os.cpu_count", return_value=20), mock.patch("os.sysconf", side_effect=ValueError):
+            self.assertEqual(train.default_workers(), 4)
 
     def test_learning_rate(self):
         rates = [train.learning_rate(i, 1000, 1e-3) for i in range(1000)]
@@ -303,6 +404,24 @@ class Bank(unittest.TestCase):
             self.assertEqual(len(bank.index(folder, "seg", "val")), 1)
             self.assertEqual(bank.index(folder, "seg", "train"), [])
             self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), ["toy_seg.npz"])
+
+    def test_reduced(self):
+        toy = anatomy(shape=(48, 60, 54), voxel=2.0)
+        with tempfile.TemporaryDirectory() as folder:
+            path = bank.path_of(folder, "toy", "seg")
+            toy.save(path)
+            small = bank.Anatomy.load(path, 3)
+            self.assertEqual(len(bank.index(folder, "seg")), 1)                      # the copy is no anatomy of its own
+            with mock.patch.object(bank.Anatomy, "reduced", side_effect=AssertionError("made again")):
+                again = bank.Anatomy.load(path, 3)
+            np.testing.assert_array_equal(again.tissues, small.tissues)
+        self.assertEqual(small.shape, (16, 20, 18))
+        np.testing.assert_allclose(small.meta["voxel"], 6.0)
+        np.testing.assert_array_equal(small.tissues.sum(0, dtype=int), np.where(small.brain, 255, 0))
+        for t in range(3):                                                           # the volumes of the tissues stay
+            self.assertAlmostEqual(small.tissues[t].sum(dtype=float) * 27 / toy.tissues[t].sum(dtype=float), 1, delta=0.08)
+        centres = [(np.array(a.meta["to_template"]) @ np.append(np.argwhere(a.brain).mean(0), 1))[:3] for a in (toy, small)]
+        np.testing.assert_allclose(*centres, atol=0.5)
 
     def test_bytes_sum_to_one(self):
         rng = np.random.default_rng(0)

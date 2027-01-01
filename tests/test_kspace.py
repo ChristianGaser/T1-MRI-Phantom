@@ -438,9 +438,9 @@ class TestTheMotion(unittest.TestCase):
 
 
 class TestTheRotation(unittest.TestCase):
-    def rotate(self, volume, degrees, affine):
-        return kspace._resample(torch.as_tensor(volume),
-                                kspace._rotation(degrees, affine, volume.shape)).numpy()
+    def rotate(self, volume, degrees, affine, quick=False):
+        resample = kspace._resample_passes if quick else kspace._resample
+        return resample(torch.as_tensor(volume), kspace._rotation(degrees, affine, volume.shape)).numpy()
 
     def test_the_angles_are_those_of_spm_matrix(self):
         # a quarter turn lands on the grid, where the kernel is a single point
@@ -464,24 +464,40 @@ class TestTheRotation(unittest.TestCase):
         # 20 degrees around the world's x: (y, z) -> (y cos + z sin, -y sin + z cos)
         c, s = np.cos(np.deg2rad(20)), np.sin(np.deg2rad(20))
         turned = centre + [3.0, -2.5 * c + 2.0 * s, 2.5 * s + 2.0 * c]
-        out = self.rotate(gaussian(blob), [20.0, 0.0, 0.0], affine)
-        # the blob is where it belongs to a micrometre; its values carry the
-        # ripple of the six-point kernel, which sharpens between the voxels
-        at = (out[..., None] * world).sum(axis=(0, 1, 2)) / out.sum()
-        np.testing.assert_allclose(at, turned, atol=1e-3)
         self.assertGreater(np.linalg.norm(turned - blob), 1.0)
-        np.testing.assert_allclose(out, gaussian(turned), atol=0.015)
+        for quick in (False, True):
+            with self.subTest(quick=quick):
+                out = self.rotate(gaussian(blob), [20.0, 0.0, 0.0], affine, quick)
+                # the blob is where it belongs to a micrometre; its values carry the
+                # ripple of the six-point kernel, which sharpens between the voxels
+                at = (out[..., None] * world).sum(axis=(0, 1, 2)) / out.sum()
+                np.testing.assert_allclose(at, turned, atol=1e-3)
+                np.testing.assert_allclose(out, gaussian(turned), atol=0.015)
         self.assertGreater(np.abs(gaussian(blob) - gaussian(turned)).max(), 0.25)
 
     def test_no_rotation_is_the_volume(self):
         volume = phantom(dtype=np.float64)
         np.testing.assert_array_equal(self.rotate(volume, [0.0, 0.0, 0.0], oblique_affine()), volume)
+        np.testing.assert_allclose(self.rotate(volume, [0.0, 0.0, 0.0], oblique_affine(), quick=True), volume,
+                                   atol=1e-4 * volume.max())
+
+    def test_three_passes_make_the_same_artefacts(self):
+        """Also of thick slices, in every direction of the phase encoding, and at the border."""
+        volume = phantom((40, 48, 36))
+        for pe, voxel in enumerate(([1, 1, 1], [1, 1, 3], [2, 1, 1])):
+            affine = np.diag([*voxel, 1.0])
+            motion = kspace.resolve_motion({"severity": 2.5, "pe": pe}, affine, volume.shape)
+            slow, quick = (kspace.add_motion(volume, motion, affine, 1, quick=q)[0] for q in (False, True))
+            artefact = np.abs(slow - volume).mean()
+            self.assertGreater(artefact, 0.005 * volume.max())
+            self.assertLess(np.abs(quick - slow).mean(), 0.05 * artefact)
 
     def test_what_comes_from_outside_the_field_of_view_is_zero(self):
-        out = self.rotate(np.ones((12, 12, 12)), [0.0, 0.0, 45.0], IDENTITY)
-        self.assertEqual(out[0, 0, 6], 0)
-        np.testing.assert_allclose(out[3:9, 3:9], 1, atol=1e-12)    # the weights sum to 1
-        self.assertTrue(np.isfinite(out).all())
+        for quick, degrees in ((False, 45.0), (True, 10.0)):
+            out = self.rotate(np.ones((12, 12, 12)), [0.0, 0.0, degrees], IDENTITY, quick)
+            self.assertEqual(out[0, 0, 6], 0)
+            np.testing.assert_allclose(out[3:9, 3:9], 1, atol=1e-12)    # the weights sum to 1
+            self.assertTrue(np.isfinite(out).all())
 
     def test_the_interpolation_is_the_sinc_of_spm(self):
         # rotate_volume of mri_simulate.m (spm_slice_vol with a hold of -5) for this volume

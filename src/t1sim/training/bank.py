@@ -137,8 +137,40 @@ class Anatomy:
             if os.path.exists(partial):
                 os.unlink(partial)
 
+    def reduced(self, factor: int) -> "Anatomy":
+        """The anatomy with voxels *factor* times as large, each the mean of those it holds."""
+        shape = tuple(n // factor for n in self.shape)
+        inner = tuple(slice(0, n * factor) for n in shape)
+
+        def mean(volume):
+            total = volume[inner]                       # one axis at a time, which is many times as fast
+            for axis in (2, 1, 0):
+                split = (*total.shape[:axis], shape[axis], factor, *total.shape[axis + 1:])
+                total = total.reshape(split).sum(axis + 1, dtype=np.float32)
+            return total / factor ** 3
+
+        fractions = np.stack([mean(part) for part in self.tissues], axis=-1) / 255
+        brain = fractions.sum(-1) >= 0.5
+        structures = self.structures[tuple(slice(factor // 2, n * factor, factor) for n in shape)].copy()
+        structures[brain & (structures == OUTSIDE)] = 0
+        structures[~brain] = OUTSIDE
+        to_old = np.diag([factor, factor, factor, 1.0])
+        to_old[:3, 3] = (factor - 1) / 2
+        meta = {**self.meta, "voxel": [factor * v for v in self.meta["voxel"]],
+                "to_template": (np.asarray(self.meta["to_template"]) @ to_old).tolist()}
+        return Anatomy(_bytes(fractions, brain), structures, np.rint(mean(self.scan)).astype(np.uint8), meta)
+
     @classmethod
-    def load(cls, path) -> "Anatomy":
+    def load(cls, path, factor: int = 1) -> "Anatomy":
+        """Read an anatomy; with a *factor* the :meth:`reduced` one, which is kept next to it for the next time."""
+        if factor > 1:
+            path = Path(path)
+            small = path.with_name(f"{path.stem}_x{factor}.npz")
+            if not small.is_file() or small.stat().st_mtime < path.stat().st_mtime:
+                made = cls.load(path).reduced(factor)
+                made.save(small)
+                return made
+            path = small
         with np.load(path, allow_pickle=False) as data:
             return cls(data["tissues"], data["structures"], data["scan"], json.loads(str(data["meta"])))
 
