@@ -354,6 +354,44 @@ if __name__ == "__main__":
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
 
 
+@unittest.skipUnless(importlib.util.find_spec("t1prep"), "needs T1Prep")
+class WithoutTinygrad(unittest.TestCase):
+    """The run around the engine, for which a stand-in does."""
+
+    setUp = Runs.setUp
+
+    class Engine:
+        """Learns nothing and answers 0."""
+
+        device, skipped = "none", 0
+
+        def __init__(self, arch, weights, *options):
+            self.values = train._fresh(weights)
+
+        def load(self, state):
+            self.values = state
+
+        def state(self):
+            return self.values
+
+        def step(self, x, y, lr):
+            return 1.0
+
+        def predict(self, x):
+            return np.zeros_like(x)
+
+    def test_a_run_that_was_stopped_in_its_last_validation(self):
+        run = self.root / "run"
+        with mock.patch.object(train, "Engine", self.Engine):
+            with mock.patch.object(train, "evaluate", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                train.run(self.settings, run, lambda line: None)
+            self.assertFalse((run / "best.safetensors").exists())
+            found = train.run(self.settings, run, lambda line: None)
+        self.assertIn("gap", found)
+        _, header = train.load_state(run / "best.safetensors")
+        self.assertEqual((header["next"], header["best"]), (6, found["val"]["error"]))
+
+
 class Settings(unittest.TestCase):
     def test_what_does_not_go_together(self):
         for change, message in (({"task": "warp"}, "tasks are"), ({"precision": "double"}, "half' or 'single"),
@@ -423,6 +461,16 @@ class Bank(unittest.TestCase):
             self.assertEqual(len(bank.index(folder, "seg", "val")), 1)
             self.assertEqual(bank.index(folder, "seg", "train"), [])
             self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), ["toy_seg.npz"])
+
+    def test_two_scans_of_one_name_are_refused(self):
+        """The bank keeps an anatomy by the name of its scan: the second would be left out as made already."""
+        from t1sim.training import cli
+
+        with mock.patch.object(bank, "build", side_effect=AssertionError("built")), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            code = cli.main(["bank", "sub-01/T1.nii.gz", "sub-02/T1.nii.gz", "sub-03/other.nii", "--bank", "nowhere"])
+        self.assertEqual(code, 1)
+        self.assertIn("several are called T1:", said.getvalue())
 
     def test_reduced(self):
         toy = anatomy(shape=(48, 60, 54), voxel=2.0)

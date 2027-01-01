@@ -254,6 +254,25 @@ class Extending(unittest.TestCase):
         self.assertEqual(generator.Generator(plain(), target="tissues", tissues=tissues)(toy, 2).target.shape[0], 4)
         np.testing.assert_array_equal(toy.tissues, before)                               # the bank is not changed
 
+    def test_the_settings_decide_about_a_tissue_the_bank_has(self):
+        """Order of the classes and label: the same whether an anatomy has the lesions or not."""
+        toy = anatomy()
+        share = np.zeros(toy.shape)
+        share[tuple(np.argwhere(toy.tissues[2] == 255)[100:140].T)] = 1
+        old = toy.with_tissue("WMH", 3.0, share)
+        old.meta["means"] = {**old.meta["means"], "WMH": old.meta["means"]["GM"]}
+        tissues = {"tumour": {"label": 1.0, "ranges": self.RANGES}, "WMH": {"label": 2.0, "ranges": self.RANGES}}
+        classes = generator.Generator(plain(), target="tissues", tissues=tissues)
+        for name, one in (("healthy", toy), ("with lesions", old)):
+            with self.subTest(name):
+                self.assertEqual(classes.names(one.meta), ["CSF", "GM", "WM", "tumour", "WMH"])
+                target = classes(one, 2).target
+                self.assertFalse(target[3].any())
+                np.testing.assert_allclose(target[4], share if one is old else 0, atol=1e-5)
+        labels = generator.Generator(plain(), tissues=tissues)(old, 2)
+        np.testing.assert_allclose(labels.target[0][share > 0], 2, atol=1e-5)
+        self.assertEqual(old.meta["labels"], [1.0, 2.0, 3.0, 3.0])                       # the bank is not changed
+
     def test_the_hyperintensities_of_a_bank(self):
         """They need no settings, and are white matter in a target of three classes."""
         toy = anatomy()

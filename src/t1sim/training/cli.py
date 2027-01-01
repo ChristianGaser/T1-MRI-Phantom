@@ -64,6 +64,10 @@ def _bank(args) -> int:
 
     if args.files:
         jobs = [(Path(file), Path(file).name.split(".")[0], {"split": "train"}) for file in args.files]
+        names = [name for _, name, _ in jobs]
+        twice = sorted({name for name in names if names.count(name) > 1})
+        if twice:                                       # the second would count as made already
+            raise ValueError(f"the bank keeps a scan by its name, and several are called {', '.join(twice)}: rename them")
     else:
         rows = _rows(args)
         jobs = [(openneuro.local_path(row, args.scans), row["filename"],
