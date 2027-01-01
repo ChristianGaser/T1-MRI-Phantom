@@ -173,19 +173,27 @@ def render(anatomy: Anatomy, contrast: contrasts.Contrast) -> np.ndarray:
     return image
 
 
-def target_volumes(anatomy: Anatomy, kind: str) -> np.ndarray:
+def target_volumes(anatomy: Anatomy, kind: str, names: list = None) -> np.ndarray:
     """What the target is read from: (C, X, Y, Z) float32 on the grid of the anatomy.
 
     Args:
         kind: ``"label"``: the label map; ``"tissues"``: the fraction of every
             tissue; ``"brain"``: the brain mask.
+        names: For ``"tissues"``: which, in this order; None for all.  One that
+            is not named counts for the tissue that has its label.
     """
     byte = np.arange(256, dtype=np.float32) / 255
     if kind == "label":
         return sum(np.take(byte * np.float32(value), fractions)
                    for value, fractions in zip(anatomy.meta["labels"], anatomy.tissues))[None]
     if kind == "tissues":
-        return np.stack([np.take(byte, fractions) for fractions in anatomy.tissues])
+        known, labels = list(anatomy.meta["tissues"]), list(anatomy.meta["labels"])
+        names = known if names is None else names
+        out = [np.take(byte, anatomy.tissues[known.index(name)]) for name in names]
+        for name, label, fractions in zip(known, labels, anatomy.tissues):
+            if name not in names:
+                out[next(i for i, n in enumerate(names) if labels[known.index(n)] == label)] += np.take(byte, fractions)
+        return np.stack(out)
     if kind == "brain":
         return anatomy.brain[None].astype(np.float32)
     raise ValueError(f"a target is 'label', 'tissues' or 'brain', not {kind!r}")
@@ -341,8 +349,15 @@ class Generator:
             self.families = contrasts.add_tissue(self.families, name, about["ranges"])
 
     def names(self, meta: dict) -> list:
-        """The tissues of the samples from an anatomy with this ``meta``, in the order of the target."""
-        return [*meta["tissues"], *(name for name in self.tissues if name not in meta["tissues"])]
+        """The tissues of the samples from an anatomy with this ``meta``, in the order of the target.
+
+        The hyperintensities of a bank are white matter here, unless the
+        settings ask for them: not every anatomy has some, and all samples
+        need the same classes.
+        """
+        labels = meta["labels"]
+        own = [name for i, name in enumerate(meta["tissues"]) if name in self.tissues or labels[i] not in labels[:i]]
+        return [*own, *(name for name in self.tissues if name not in own)]
 
     def __call__(self, anatomy: Anatomy, seed) -> State:
         """One sample.
@@ -370,7 +385,8 @@ class Generator:
         state.image, state.voxel = render(state.anatomy, state.contrast), np.asarray(state.anatomy.meta["voxel"])
         self._run("texture", state, root)
         self._run("space", state, root)
-        volumes = [target_volumes(state.anatomy, kind) for kind in (self.target, "brain")]
+        volumes = [target_volumes(state.anatomy, self.target, self.names(state.anatomy.meta)),
+                   target_volumes(state.anatomy, "brain")]
         moved, gain = move(state, np.concatenate([state.image[None], *volumes]))
         state.image, state.target, state.brain = moved[0], moved[1:-1], moved[-1] >= 0.5
         state.voxel = state.grid_voxel

@@ -55,7 +55,7 @@ HEAD_CLUSTERS = 5
 #: with room to spare.  It is there to find a segmentation that failed.
 LIMITS = {
     "brain_ml": (900.0, 2300.0),        # CSF, GM and WM of the subject
-    "gm_share": (0.30, 0.60),
+    "gm_share": (0.22, 0.60),           # a brain with a strong atrophy has less than 0.30
     "wm_share": (0.18, 0.50),
     "gm_level": (0.45, 0.93),           # intensity of GM relative to WM
     "csf_level": (0.0, 0.65),
@@ -251,7 +251,9 @@ def _quality(truth: dict, bet_tissues: np.ndarray) -> dict:
     rim = brain.copy()
     rim[1:-1, 1:-1, 1:-1] = False
     white = truth["means"]["WM"]
-    return {"brain_ml": round(sum(volumes), 1), "gm_share": round(volumes[1] / sum(volumes), 4),
+    lesions = truth.get("lesions")
+    return {"wmh_ml": round(0.0 if lesions is None else float(lesions.sum()) * voxel_ml, 2),
+            "brain_ml": round(sum(volumes), 1), "gm_share": round(volumes[1] / sum(volumes), 4),
             "wm_share": round(volumes[2] / sum(volumes), 4), "gm_level": round(truth["means"]["GM"] / white, 4),
             "csf_level": round(truth["means"]["CSF"] / white, 4), "likeness": round(likeness, 4),
             "cut": round(float(rim.sum() / max(brain.sum(), 1)), 5)}
@@ -296,6 +298,10 @@ def from_truth(truth: dict, name: str, about: dict = None) -> dict:
         return np.clip(np.rint(np.nan_to_num(image) * (SCAN_WHITE / white)), 0, 255).astype(np.uint8)
 
     crop = simulate.DEEPMRIPREP_CROP
+    # the hyperintensities are a tissue of their own, as dark as the scan has them and white matter by their label
+    lesions = truth.get("lesions") if truth.get("settings", {}).get("Lesions") == "label" else None
+    lesions = None if lesions is None or not lesions[crop].any() else np.where(
+        lesions[crop], np.clip(1 - image_fractions[crop][..., 2], 0, 1), 0)
     seg = {"tissues": _bytes(fractions[crop], brain[crop]), "structures": structures[crop].copy(),
            "scan": as_bytes(truth["corrected"][crop])}
     seg_affine = simulate._crop_affine(truth["affine"], crop)
@@ -334,6 +340,9 @@ def from_truth(truth: dict, name: str, about: dict = None) -> dict:
                 "quality": quality, "problems": problems(quality), "anatomy": truth["tags"],
                 "volume_scaling": truth["parameters"]["AffineVolumeScaling"], "t1sim": __version__}
         out[kind] = Anatomy(**volumes, meta=meta)
+        if kind == "seg" and lesions is not None:
+            out[kind] = out[kind].with_tissue("WMH", 3.0, lesions)
+            out[kind].meta["means"] = {**meta["means"], "WMH": meta["means"]["GM"]}
     return out
 
 
@@ -357,8 +366,11 @@ def build(scan, folder, name: str = None, about: dict = None, exclude=None, **an
         about: See :func:`from_truth`.
         exclude: Entries of :func:`t1sim.training.openneuro.read_exclusions`;
             a scan they exclude is refused.  None: the exclusions of t1sim.
-        **anatomy: ``thickness``, ``atrophy``, ``clean`` and ``template_dir``
-            of :func:`t1sim.simulate.ground_truth`.
+        **anatomy: ``thickness``, ``atrophy``, ``clean``, ``lesions`` and
+            ``template_dir`` of :func:`t1sim.simulate.ground_truth`.  The
+            hyperintensities of the scan become the tissue ``WMH``, which is
+            white matter for the networks; with an *atrophy*, which does not
+            move them along, they are filled.
 
     Returns:
         The ``meta`` of the segmentation anatomy.
@@ -367,6 +379,7 @@ def build(scan, folder, name: str = None, about: dict = None, exclude=None, **an
     if entry:
         raise ValueError(f"{scan} is excluded from training ({entry})")
     name = name or Path(scan).name.split(".")[0]
+    anatomy.setdefault("lesions", "fill" if anatomy.get("atrophy") else "label")
     truth = simulate.ground_truth(scan, space="template", **anatomy)
     name += f"_{truth['tags']}" if truth["tags"] else ""
     made = from_truth(truth, name, {"source": str(scan), **(about or {})})

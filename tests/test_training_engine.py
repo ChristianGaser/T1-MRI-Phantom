@@ -514,6 +514,17 @@ class Bank(unittest.TestCase):
             place = (np.array(item.meta["to_template"]) @ np.append(where, 1))[:3]
             expected = (affine @ np.append(np.argwhere(toy.brain).mean(0), 1))[:3]
             np.testing.assert_allclose(place, expected, atol=1.0)
+        # a hyperintensity: as dark as the scan has it, and white matter for the networks
+        lesions = np.zeros(shape, dtype=bool)
+        lesions[tuple(np.argwhere(toy.tissues[2] == 255)[900])] = True
+        image_fractions[lesions] = (0, 0.6, 0.4)
+        truth.update(lesions=lesions, settings={"Lesions": "label"})
+        with mock.patch.object(bank, "WORKING_SHAPE", shape), mock.patch.object(simulate, "DEEPMRIPREP_CROP", crop), \
+                mock.patch.object(atlas, "to_grid", return_value=regions):
+            old = bank.from_truth(truth, "toy")["seg"]
+        self.assertEqual((old.meta["tissues"], old.meta["labels"]), (["CSF", "GM", "WM", "WMH"], [1.0, 2.0, 3.0, 3.0]))
+        np.testing.assert_array_equal(old.tissues[:, lesions[crop]].T, [[0, 0, 102, 153]])
+        self.assertEqual(old.meta["means"]["WMH"], old.meta["means"]["GM"])
         self.assertAlmostEqual(bet.meta["brain_ml"] * 1.331 / seg.meta["brain_ml"] * (0.5 / 3.8) ** 3, 1, delta=0.05)
 
 

@@ -74,7 +74,7 @@ import nibabel as nib
 import numpy as np
 from scipy import ndimage
 
-from . import __version__, anatomy, artefacts, atlas, bids, cleanup, frontend, synthesis
+from . import __version__, anatomy, artefacts, atlas, bids, cleanup, frontend, lesions as wmh, synthesis
 from ._volume import grid_voxel_size
 
 #: The grids an image can be acquired on (see the module notes).
@@ -85,6 +85,12 @@ GRIDS = ("scan", "anatomy", "working", "deepmriprep")
 DEEPMRIPREP_CROP = (slice(1, -2), slice(15, -12), slice(0, 336))
 
 _CLEAN_DEFAULTS = {"vessels": True, "dura": 4.0, "pve": True}
+
+#: What can be done with the white matter hyperintensities of the scan: nothing, call them white matter in the ground
+#: truth, or make them white matter in the image as well.
+LESIONS = ("keep", "label", "fill")
+#: What the names of the files say about it.
+_LESION_TAGS = {"label": "WmhLabelled", "fill": "WmhFilled"}
 
 
 # ---------------------------------------------------------------- ground truth
@@ -185,7 +191,7 @@ def _deform(atrophies: list, seg: dict, affine: np.ndarray, fractions: np.ndarra
 
 
 def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
-                 verbose: bool = False, seg: dict = None, space: str = "scan") -> dict:
+                 verbose: bool = False, seg: dict = None, space: str = "scan", lesions: str = "keep") -> dict:
     """The anatomy of a simulation.
 
     Args:
@@ -215,6 +221,12 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
         space: Where the anatomy is made (:func:`t1sim.frontend.segment`):
             ``"scan"``, on the scan at 0.5 mm, or ``"template"``, on T1Prep's
             working grid in template space.
+        lesions: What becomes of the white matter hyperintensities of the
+            scan (:mod:`t1sim.lesions`), which are grey matter by their
+            intensity.  ``"keep"``: they stay grey matter in the image and in
+            the ground truth.  ``"label"``: the ground truth calls them white
+            matter, and the image still shows them.  ``"fill"``: they are
+            white matter in both, an anatomy without lesions.
 
     Returns:
         A dict:
@@ -237,6 +249,8 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
         - ``scan``, ``tags`` (of the anatomy, for the file names),
           ``settings`` (what was asked for), ``cleaned`` and ``parameters``
           (for the sidecars);
+        - ``lesions``: the mask of the white matter hyperintensities, None
+          with ``lesions="keep"``; that of the anatomy before an atrophy;
         - ``scan_image`` and ``world``: the denoised scan on its own grid
           and the registration from the millimetres of the scan to those of
           the template, for an image on the grid of the scan.
@@ -246,6 +260,8 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
     if thick.any() and atrophies:
         raise ValueError("a simulated thickness and an atrophy cannot be combined")
     clean = _clean_options(clean)
+    if lesions not in LESIONS:
+        raise ValueError(f"lesions is one of {', '.join(LESIONS)}, not {lesions!r}")
 
     if seg is None:
         if verbose:
@@ -271,8 +287,23 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
         # whichever space the anatomy is made in
         parameters["AffineVolumeScaling"] = round(float(abs(np.linalg.det(np.asarray(seg["world"])[:3, :3]))), 4)
     regions = None
-    if thick.any() or clean:
+    if thick.any() or clean or lesions != "keep":
         regions = atlas.to_grid("Neuromorphometrics", seg["iy"], seg["template_mat"])
+
+    # All that follows is done on the anatomy without lesions: to a thickness they were cortex, and to the cleanup they
+    # were a ventricle's wall.  They are painted back into the image at the end
+    found = beside = None
+    if lesions != "keep" or (clean and clean["vessels"]):
+        if verbose:
+            print("Ground truth: white matter hyperintensities", flush=True)
+        beside = wmh.detect(label, affine, regions, wmh.atlas_on(seg))          # the cleanup needs to know them
+    if lesions != "keep":
+        found = beside
+        as_scanned = image_fractions[found]
+        image_fractions, label = wmh.fill(image_fractions, label, found)
+        parameters["WhiteMatterHyperintensities"] = {
+            "Handling": lesions, "VolumeMl": round(float(found.sum()) * voxel_ml, 2),
+            "GreyMatterMl": round(float(as_scanned[:, 1].sum()) * voxel_ml, 2)}
 
     rebuilt = None
     if thick.any():
@@ -288,7 +319,8 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
         if verbose:
             print("Ground truth: cleanup", flush=True)
         masks = cleanup.detect(label, seg["normalised"], affine, regions,
-                               vessel_atlas=cleanup.vessel_atlas_on(seg) if clean["vessels"] else None, **clean)
+                               vessel_atlas=cleanup.vessel_atlas_on(seg) if clean["vessels"] else None,
+                               lesions=beside, **clean)
         if rebuilt is not None:
             # The rebuilt cortex holds no vessel and no dura, its mixtures
             # are those of its two neighbours, and it does not follow the
@@ -296,13 +328,17 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
             for mask in masks.values():
                 mask &= ~rebuilt
         fractions, label = cleanup.apply(image_fractions, label, masks["vessels"] | masks["dura"],
-                                         masks["pve"], means=means)
+                                         masks["pve"], means=means, to_wm=masks.get("white"))
         parameters["LabelCleanup"] = {
             "BloodVessels": bool(clean["vessels"]), "DuraDistance": clean["dura"],
             "PeriventricularPVE": bool(clean["pve"]),
             "VolumeMl": {name: round(float(mask.sum()) * voxel_ml, 2) for name, mask in masks.items()},
             "Note": "the simulated image is rendered from the uncorrected fractions, "
                     "so it still shows what the ground truth rejects"}
+    if lesions == "label" and found.any():
+        there = found if rebuilt is None else found & ~rebuilt
+        image_fractions = np.array(image_fractions)
+        image_fractions[there] = as_scanned[there[found]]
 
     jacobian = None
     if atrophies:
@@ -321,7 +357,7 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
     parameters["TissueIntensities"] = {k: round(float(v), 3) for k, v in means.items()}
     settings = {"Space": space, "Thickness": thick.tolist() if thick.any() else None,
                 "Atrophy": [{**item, "atlas": str(item["atlas"])} for item in atrophies],
-                "Cleanup": clean}
+                "Cleanup": clean, **({} if lesions == "keep" else {"Lesions": lesions})}
     out = {
         "fractions": fractions, "label": label, "image_fractions": image_fractions,
         "corrected": corrected, "ideal": synthesis.render(image_fractions, means, corrected),
@@ -330,7 +366,7 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
         "iy": seg["iy"], "template_mat": seg["template_mat"],
         "scan": str(scan) if scan is not None else "", "tags": bids.label(tags),
         "settings": settings, "cleaned": bool(clean), "parameters": parameters,
-        "scan_image": seg.get("scan"), "world": seg.get("world"),
+        "scan_image": seg.get("scan"), "world": seg.get("world"), "lesions": found,
     }
     if jacobian is not None:
         out["jacobian"] = jacobian
@@ -775,8 +811,9 @@ def write(truth: dict, acquired: dict, out_dir=None, derivatives: bool = True,
         base = f"{bids.prefix(scan)}_space-{bids.SPACE}_{bids.resolution_entity(grid_voxel_size(affine))}"
         code = bids.TEMPLATE_CODE
     anat = truth["tags"]
-    image_desc = acquired["tags"] + anat or "simu"
-    truth_desc = anat + ("Clean" if truth["cleaned"] else "")
+    lesions = truth["settings"].get("Lesions")              # with "label" the image is that of a simulation without it
+    image_desc = acquired["tags"] + anat + (_LESION_TAGS["fill"] if lesions == "fill" else "") or "simu"
+    truth_desc = anat + _LESION_TAGS.get(lesions, "") + ("Clean" if truth["cleaned"] else "")
     truth_base = base + (f"_desc-{truth_desc}" if truth_desc else "")
     settings = {**truth["settings"], "Grid": acquired["parameters"]["Grid"],
                 "Shape": list(acquired["label"].shape)}
@@ -825,18 +862,20 @@ def write(truth: dict, acquired: dict, out_dir=None, derivatives: bool = True,
 
 def simulate(scan, out_dir=None, derivatives: bool = True, thickness=0, atrophy=None, clean=True,
              template_dir=None, truth: dict = None, save_bias: bool = False, save_jacobian: bool = True,
-             compress: bool = True, verbose: bool = False, space: str = "scan", **acquisition) -> dict:
+             compress: bool = True, verbose: bool = False, space: str = "scan", lesions: str = "keep",
+             **acquisition) -> dict:
     """Simulate one image of a scan and write it with its ground truth.
 
     Args:
         scan: The T1w scan, a file.
         out_dir, derivatives, save_bias, save_jacobian, compress: See
             :func:`write`.
-        thickness, atrophy, clean, template_dir, space: See :func:`ground_truth`.
+        thickness, atrophy, clean, template_dir, space, lesions: See
+            :func:`ground_truth`.
         truth: A result of :func:`ground_truth` for this scan, to make
             another acquisition of the same anatomy without running the
-            front end again.  *thickness*, *atrophy* and *clean* are then
-            not used.
+            front end again.  *thickness*, *atrophy*, *clean* and *lesions*
+            are then not used.
         verbose: Print the steps.
         **acquisition: The arguments of :func:`acquire` (``snr``,
             ``bias_percent``, ``resolution``, ``motion``, ``grid``, ...).
@@ -846,7 +885,7 @@ def simulate(scan, out_dir=None, derivatives: bool = True, thickness=0, atrophy=
     """
     if truth is None:
         truth = ground_truth(scan, thickness=thickness, atrophy=atrophy, clean=clean,
-                             template_dir=template_dir, verbose=verbose, space=space)
+                             template_dir=template_dir, verbose=verbose, space=space, lesions=lesions)
     if verbose:
         print("Acquisition", flush=True)
     acquired = acquire(truth, **acquisition)
@@ -895,6 +934,9 @@ def main(argv=None) -> int:
                       help="atrophy of a region, e.g. Hammers 28 -0.1; can be given several times")
     anat.add_argument("--atrophy-mode", choices=("thinning", "volume"), default="thinning")
     anat.add_argument("--no-clean", action="store_true", help="keep vessels and dura in the ground truth")
+    anat.add_argument("--lesions", choices=LESIONS, default="keep",
+                      help="white matter hyperintensities of the scan: keep them (default), call them white matter "
+                           "in the ground truth (label), or make them white matter in the image as well (fill)")
     acq = parser.add_argument_group("acquisition; several values of --snr or --seed give several images of one ground truth")
     acq.add_argument("--snr", type=float, nargs="+", default=[40.0], help="SNR in white matter, Rician noise (40)")
     acq.add_argument("--noise-percent", type=float, default=0.0, help="Gaussian noise in %% of WM, with --snr 0")
@@ -924,7 +966,7 @@ def main(argv=None) -> int:
     thickness = args.thickness[0] if len(args.thickness) == 1 else tuple(args.thickness)
     for scan in args.scans:
         truth = ground_truth(scan, thickness=thickness, atrophy=atrophy, clean=not args.no_clean,
-                             verbose=args.verbose, space=args.space)
+                             verbose=args.verbose, space=args.space, lesions=args.lesions)
         for snr in args.snr:
             for seed in args.seed:
                 result = simulate(scan, out_dir=args.out_dir, derivatives=not args.no_derivatives,

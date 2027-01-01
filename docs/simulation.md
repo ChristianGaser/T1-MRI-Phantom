@@ -56,6 +56,7 @@ Arguments of `ground_truth`, which `simulate` passes on:
 | `thickness` | Give the cortex this thickness in mm of the `space`: one value, or three for the mainly occipital parcels, the rest and the mainly frontal parcels (`0`: keep the cortex) |
 | `atrophy` | Atrophy of regions of an atlas: a dict, or a list of dicts, see below (`None`) |
 | `clean` | Clean the ground truth: `True`, `False`, or a dict with `vessels`, `dura`, `pve`, see [Cleaning the ground truth](cleanup.md) (`True`) |
+| `lesions` | White matter hyperintensities of the scan: `"keep"`, `"label"` (white matter in the ground truth only) or `"fill"` (in the image as well), see [White matter hyperintensities](lesions.md) (`"keep"`) |
 | `template_dir` | Folder with the templates of the segmentation (`None`: those of the installed T1Prep, see [Templates and atlases](installation.md#templates-and-atlases)) |
 | `verbose` | Print the steps (`False`) |
 
@@ -171,6 +172,7 @@ The scheme is that of `matlab/mri_simulate.m`. The `desc` of the image holds the
 | `Thickness25mm`, `Thickness15to25mm` | Cortical thickness of 2.5 mm; three values from 1.5 to 2.5 mm |
 | `HammersRoi28Thin10`, `HammersRoi28Vol10`, `HammersRoi28ThinPlus10` | Atrophy of region 28 by 10%, thinning or volume; a gain of 10% |
 | `HammersMulti` | Atrophy of several regions |
+| `WmhFilled`, `WmhLabelled` | White matter hyperintensities filled, or white matter in the ground truth only, which the name of the image does not say |
 
 The names do not hold every setting: not the space of the anatomy, the options of the cleanup, the reach of an atrophy, the middle one of three thickness values, the regions of a `Multi`, or the output grid. `write` therefore refuses to replace a ground truth that was made with other settings or on another grid, because the images already in the folder would be left with a ground truth that is not theirs. Use another `out_dir` for such a run.
 

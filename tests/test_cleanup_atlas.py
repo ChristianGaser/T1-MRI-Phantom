@@ -165,6 +165,31 @@ class TestBrightVessels(unittest.TestCase):
         self.assertEqual(int(found[self.spot].sum()), 0)
         self.assertEqual(int(found[~self.shell].sum()), 0)
 
+    def test_bright_white_matter_beside_a_lesion(self):
+        """A lesion leaves a strip of white matter below the cortex, and LAS makes it brighter than white matter."""
+        r, _ = _radius()
+        strip = (r >= 8) & (r < 11)
+        self.label[r < 8] = self.normalised[r < 8] = 2
+        self.normalised[strip] = 3.7
+        regions = np.where(r < 12, atlas.CEREBRAL_WM[0], 0).astype(np.uint8)
+        options = dict(vessels=True, dura=0, pve=False, vessel_atlas=np.zeros(self.label.shape, np.float32))
+        found = cleanup.detect(self.label, self.normalised, AFFINE, regions, **options)["vessels"]
+        self.assertEqual(int(found[strip].sum()), 0)
+        self.assertTrue(found[self.shell].all())                 # the vessel in the cortex is one still
+        self.assertGreater(int(self.detect()[strip].sum()), 100)  # without the atlas it is taken for one
+        self.assertEqual(int(self.detect(lesions=r < 8)[strip].sum()), 0)        # or if the lesion is known
+        # in the middle the strip can be too bright for a label: a hole that is white matter
+        hole = (r >= 9) & (r < 10)
+        self.normalised[hole], self.label[hole] = 4.4, 0
+        options["lesions"] = r < 8
+        masks = cleanup.detect(self.label, self.normalised, AFFINE, 0 * regions, **options)
+        self.assertEqual(int(masks["vessels"][strip].sum()), 0)
+        np.testing.assert_array_equal(masks["white"] & (r < 12), hole)
+        fractions, label = cleanup.apply(np.zeros(self.label.shape + (3,), np.float32), self.label, masks["vessels"],
+                                         to_wm=masks["white"])
+        np.testing.assert_array_equal(np.unique(fractions[hole], axis=0), [[0, 0, 1]])
+        self.assertEqual(set(label[hole]), {3.0})
+
     def test_the_cleaned_ground_truth_has_no_hole(self):
         fractions = np.zeros(self.label.shape + (3,), np.float32)
         for k in range(3):

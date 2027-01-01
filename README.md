@@ -17,7 +17,8 @@ A real scan is turned into tissue fractions of CSF, GM and WM. The simulated ima
 | Cleanup of the ground truth: blood vessels, dura, periventricular partial volume | yes | yes |
 | Changed anatomy: cortical thickness | yes | yes |
 | Changed anatomy: atrophy | yes, by a deformation | by scaling the CSF fraction |
-| Changed anatomy: white matter hyperintensities | not yet | yes |
+| White matter hyperintensities of the scan: found and filled | yes | yes, with CAT12 |
+| Changed anatomy: added white matter hyperintensities | not yet | yes |
 | Synthesis of the T1w image from the fractions | yes | yes |
 | Artefacts: contrast, bias field, voxel size, movement, ringing, noise | yes | yes |
 | BIDS output with JSON sidecars | yes | yes |
@@ -75,6 +76,7 @@ Every run writes the simulated image, the label map of its ground truth, the thr
 | [Training data for deepmriprep](docs/training-data.md) | Training pairs as files for deepmriprep-train: grid, file pairing and settings |
 | [The front end](docs/frontend.md) | How the tissue fractions are made from a scan, and the grid they lie on |
 | [Cleaning the ground truth](docs/cleanup.md) | Vessels, dura and periventricular partial volume |
+| [White matter hyperintensities](docs/lesions.md) | Finding and filling the lesions of old brains, with an evaluation |
 | [Changing the anatomy](docs/anatomy.md) | Cortical thickness and atrophy, and a comparison of three kinds of atrophy |
 | [Artefacts of the acquisition](docs/artefacts.md) | Contrast, bias field, voxel size, movement, ringing and noise, and what was checked |
 | [Geometric thickness phantom](docs/phantom.md) | A folded phantom whose cortical thickness is known by construction |
