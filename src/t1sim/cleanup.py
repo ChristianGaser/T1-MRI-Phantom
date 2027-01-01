@@ -22,8 +22,10 @@ the voxels above :data:`HYPER_GROW` that are connected to them, outside the
 white matter body.  Measured on that scan and on a scan without visible
 vessels, the seeds are 6.3 ml against 0.05 ml.  White matter next to a large
 hyperintensity comes out of LAS as bright as a vessel: a strip between lesion
-and cortex, 3.2 ml in one brain of 78 years.  So what is white matter by the
-atlas and lies more than :data:`INSIDE` mm from any CSF is none.
+and cortex, 4 ml in one brain of 78 years.  So what is white matter by the
+atlas, or lies within :data:`BESIDE` mm of a hyperintensity, is none if it is
+more than :data:`INSIDE` mm from any CSF.  Where such a strip is too bright for
+a label it becomes white matter.
 
 The brightest of these voxels have no label at all.  From an intensity of 4
 on, the decomposition of the front end gives a brain voxel neither tissue nor
@@ -65,8 +67,9 @@ _CSF, _GM, _WM = 0, 1, 2
 #: brain is a vessel, and above which a voxel connected to such a one is.
 HYPER_SEED = 3.5
 HYPER_GROW = 3.2
-#: How far in mm from any CSF white matter is no vessel, however bright.
-INSIDE = 2.0
+#: How far in mm from any CSF white matter is no vessel, however bright, and how far around a hyperintensity all tissue
+#: counts as white matter for that.
+INSIDE, BESIDE = 2.0, 8.0
 #: How often there is a vessel at a place: the map of T1Prep's templates.
 VESSEL_ATLAS = "cat_angiogram"
 #: Intensity from which on the front end gives a voxel no label and no fractions.
@@ -79,7 +82,7 @@ def _in(regions_on_grid: np.ndarray, numbers) -> np.ndarray:
 
 def detect(label: np.ndarray, normalised: np.ndarray, grid_affine: np.ndarray,
            regions_on_grid: np.ndarray, vessels: bool = True, dura: float = 4.0,
-           pve: bool = True, vessel_atlas: np.ndarray = None) -> dict:
+           pve: bool = True, vessel_atlas: np.ndarray = None, lesions: np.ndarray = None) -> dict:
     """Find vessels, dura and periventricular partial volume in a label map.
 
     Args:
@@ -100,9 +103,14 @@ def detect(label: np.ndarray, normalised: np.ndarray, grid_affine: np.ndarray,
         vessel_atlas: (X, Y, Z) map :data:`VESSEL_ATLAS` on the grid
             (``atlas.to_grid(VESSEL_ATLAS, iy, template_mat, order=1)``);
             needed for *vessels*.
+        lesions: (X, Y, Z) mask of the white matter hyperintensities
+            (:func:`t1sim.lesions.detect`), beside which white matter is as
+            bright as a vessel.
 
     Returns:
-        ``{"vessels": ..., "dura": ..., "pve": ...}``, boolean masks.
+        ``{"vessels": ..., "dura": ..., "pve": ..., "white": ...}``, boolean
+        masks.  ``white`` is white matter beside a hyperintensity that is too
+        bright to have a label.
     """
     if vessels and vessel_atlas is None:
         raise ValueError("the detection of vessels needs their atlas on the grid (vessel_atlas)")
@@ -110,7 +118,7 @@ def detect(label: np.ndarray, normalised: np.ndarray, grid_affine: np.ndarray,
         raise ValueError("dura is a length in mm and cannot be negative")
     vx = grid_voxel_size(grid_affine)
     shape = label.shape
-    found = {name: np.zeros(shape, dtype=bool) for name in ("vessels", "dura", "pve")}
+    found = {name: np.zeros(shape, dtype=bool) for name in ("vessels", "dura", "pve", "white")}
     box = bounding_box(label > 0.5, int(np.ceil(4 / vx.min())))
     lab = label[box]
     regions = regions_on_grid[box]
@@ -122,11 +130,15 @@ def detect(label: np.ndarray, normalised: np.ndarray, grid_affine: np.ndarray,
         by_atlas, _ = cat_surf.vol_vessels(norm / 3, lab, vessel_atlas[box], tuple(float(v) for v in vx))
         body = erode(lab >= 2.5, 1.5, vx)                # hyperintense white matter is no vessel
         # nor is white matter deep in the tissue: beside a lesion LAS makes it as bright as a vessel
-        body |= _in(regions, atlas.CEREBRAL_WM) & erode(lab > 1.5, INSIDE, vx) & (norm < NO_LABEL)
+        deep = erode((lab > 1.5) | (norm >= NO_LABEL), INSIDE, vx)
+        beside = np.zeros_like(deep) if lesions is None else dilate(lesions[box], BESIDE, vx) & deep
+        body |= (_in(regions, atlas.CEREBRAL_WM) & deep & (norm < NO_LABEL)) | beside
         # the image is 0 outside the brain, so every bright voxel is one of the brain
         seeds = (norm > HYPER_SEED) & ~body
         bright = cat_surf.vol_dilate_geodesic(seeds, region=(norm > HYPER_GROW) & ~body, iterations=4)
-        found["vessels"][box] = (np.asarray(by_atlas) > 0) | np.asarray(bright, dtype=bool)
+        by_atlas = (np.asarray(by_atlas) > 0) & ~(beside & (norm > 3))
+        found["vessels"][box] = by_atlas | np.asarray(bright, dtype=bool)
+        found["white"][box] = beside & (norm >= NO_LABEL)
         # A vessel the label already calls CSF needs no correction.  One that
         # is too bright to have a label does: it is a hole in the ground truth.
         found["vessels"] &= (label > 1.5) | (normalised >= NO_LABEL)
@@ -160,7 +172,7 @@ def detect(label: np.ndarray, normalised: np.ndarray, grid_affine: np.ndarray,
 
 
 def apply(fractions: np.ndarray, label: np.ndarray, to_csf: np.ndarray = None,
-          pve: np.ndarray = None, means=None) -> tuple:
+          pve: np.ndarray = None, means=None, to_wm: np.ndarray = None) -> tuple:
     """Correct the ground truth in the detected voxels.
 
     Args:
@@ -173,6 +185,7 @@ def apply(fractions: np.ndarray, label: np.ndarray, to_csf: np.ndarray = None,
         means: The tissue intensities the image is rendered with: a dict
             with ``CSF``, ``GM`` and ``WM``, or three values in that order.
             Needed with *pve*.
+        to_wm: Voxels that become white matter.
 
     Returns:
         ``(fractions, label)``, new arrays; the label is that of the new
@@ -195,6 +208,9 @@ def apply(fractions: np.ndarray, label: np.ndarray, to_csf: np.ndarray = None,
     if to_csf is not None and to_csf.any():
         fractions[to_csf] = (1.0, 0.0, 0.0)
         label[to_csf] = 1.0
+    if to_wm is not None and to_wm.any():
+        fractions[to_wm] = (0.0, 0.0, 1.0)
+        label[to_wm] = 3.0
     return fractions, label
 
 
@@ -228,7 +244,7 @@ def clean(seg: dict, vessels: bool = True, dura: float = 4.0, pve: bool = True,
     masks = detect(label, seg["normalised"], affine, regions_on_grid, vessels, dura, pve,
                    vessel_atlas=vessel_atlas_on(seg) if vessels else None)
     new_fractions, new_label = apply(fractions, label, masks["vessels"] | masks["dura"], masks["pve"],
-                                     means=seg["means"])
+                                     means=seg["means"], to_wm=masks["white"])
     voxel_ml = float(np.prod(grid_voxel_size(affine))) / 1000
     return {"fractions": new_fractions, "label": new_label, "masks": masks,
             "volumes_ml": {name: float(mask.sum()) * voxel_ml for name, mask in masks.items()}}

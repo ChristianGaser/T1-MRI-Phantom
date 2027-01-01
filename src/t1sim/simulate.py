@@ -292,11 +292,13 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
 
     # All that follows is done on the anatomy without lesions: to a thickness they were cortex, and to the cleanup they
     # were a ventricle's wall.  They are painted back into the image at the end
-    found = None
-    if lesions != "keep":
+    found = beside = None
+    if lesions != "keep" or (clean and clean["vessels"]):
         if verbose:
             print("Ground truth: white matter hyperintensities", flush=True)
-        found = wmh.detect(label, affine, regions, wmh.atlas_on(seg))
+        beside = wmh.detect(label, affine, regions, wmh.atlas_on(seg))          # the cleanup needs to know them
+    if lesions != "keep":
+        found = beside
         as_scanned = image_fractions[found]
         image_fractions, label = wmh.fill(image_fractions, label, found)
         parameters["WhiteMatterHyperintensities"] = {
@@ -317,7 +319,8 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
         if verbose:
             print("Ground truth: cleanup", flush=True)
         masks = cleanup.detect(label, seg["normalised"], affine, regions,
-                               vessel_atlas=cleanup.vessel_atlas_on(seg) if clean["vessels"] else None, **clean)
+                               vessel_atlas=cleanup.vessel_atlas_on(seg) if clean["vessels"] else None,
+                               lesions=beside, **clean)
         if rebuilt is not None:
             # The rebuilt cortex holds no vessel and no dura, its mixtures
             # are those of its two neighbours, and it does not follow the
@@ -325,7 +328,7 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
             for mask in masks.values():
                 mask &= ~rebuilt
         fractions, label = cleanup.apply(image_fractions, label, masks["vessels"] | masks["dura"],
-                                         masks["pve"], means=means)
+                                         masks["pve"], means=means, to_wm=masks.get("white"))
         parameters["LabelCleanup"] = {
             "BloodVessels": bool(clean["vessels"]), "DuraDistance": clean["dura"],
             "PeriventricularPVE": bool(clean["pve"]),

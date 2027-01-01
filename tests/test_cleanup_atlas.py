@@ -177,6 +177,18 @@ class TestBrightVessels(unittest.TestCase):
         self.assertEqual(int(found[strip].sum()), 0)
         self.assertTrue(found[self.shell].all())                 # the vessel in the cortex is one still
         self.assertGreater(int(self.detect()[strip].sum()), 100)  # without the atlas it is taken for one
+        self.assertEqual(int(self.detect(lesions=r < 8)[strip].sum()), 0)        # or if the lesion is known
+        # in the middle the strip can be too bright for a label: a hole that is white matter
+        hole = (r >= 9) & (r < 10)
+        self.normalised[hole], self.label[hole] = 4.4, 0
+        options["lesions"] = r < 8
+        masks = cleanup.detect(self.label, self.normalised, AFFINE, 0 * regions, **options)
+        self.assertEqual(int(masks["vessels"][strip].sum()), 0)
+        np.testing.assert_array_equal(masks["white"] & (r < 12), hole)
+        fractions, label = cleanup.apply(np.zeros(self.label.shape + (3,), np.float32), self.label, masks["vessels"],
+                                         to_wm=masks["white"])
+        np.testing.assert_array_equal(np.unique(fractions[hole], axis=0), [[0, 0, 1]])
+        self.assertEqual(set(label[hole]), {3.0})
 
     def test_the_cleaned_ground_truth_has_no_hole(self):
         fractions = np.zeros(self.label.shape + (3,), np.float32)
