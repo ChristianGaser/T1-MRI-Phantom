@@ -47,7 +47,7 @@ res = thickness_phantom_eval(info);
 [~, ~, info] = thickness_phantom(struct('thickness', 1.5:0.5:3.5));
 res = thickness_phantom_eval(info, struct('fig','phantom_qc.png'));
 
-% the folding pattern of T1Prep/internal/thickness_phantom.py
+% the folding pattern of an older phantom of T1Prep, which is not in its repository
 thickness_phantom(struct('fold','spherical', 'folds',[6 6], 'radius',25, ...
                          'amplitude',2.5, 'thickness',3, 'csf',1));
 ```

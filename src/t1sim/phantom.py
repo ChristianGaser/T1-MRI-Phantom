@@ -258,10 +258,11 @@ def thickness_phantom(
             ``k = 2 pi / wavelength``; the feature size is the same
             everywhere, which is what a phantom for a thickness measure
             needs.  ``"spherical"`` is
-            ``amplitude * sin(n1 theta) cos(n2 phi)``, the pattern of
-            ``internal/thickness_phantom.py`` of T1Prep.  Its folds get
-            arbitrarily fine towards the poles, where no voxel size resolves
-            them: use it to reproduce that phantom, not to measure a bias.
+            ``amplitude * sin(n1 theta) cos(n2 phi)``, the pattern of an
+            older phantom of T1Prep, which is not in its repository.  Its
+            folds get arbitrarily fine towards the poles, where no voxel size
+            resolves them: use it to reproduce that phantom, not to measure a
+            bias.
         wavelength: Fold wavelength in mm for ``"cartesian"``.
         folds: Number of folds ``(n1, n2)`` in theta and phi for
             ``"spherical"``.

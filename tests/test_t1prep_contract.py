@@ -16,7 +16,8 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from t1sim import atlas, cleanup, unified  # noqa: E402
+from t1sim import atlas, cleanup, lesions, unified  # noqa: E402
+from t1sim.training import tasks  # noqa: E402
 
 HAVE_T1PREP = importlib.util.find_spec("t1prep") is not None
 HAVE_CAT_SURF = importlib.util.find_spec("cat_surf") is not None
@@ -64,7 +65,8 @@ class TestTheInstalledCatSurf(unittest.TestCase):
         takes(self, cat_surf.vol_las, "image", "label", (0.5, 0.5, 0.5), peaks=(0, 1, 0), hold_peaks=True,
               strength=1.0, verbose=0)
         takes(self, cat_surf.vol_vessels, "image", "label", "atlas", (0.5, 0.5, 0.5))
-        takes(self, cat_surf.vol_dilate_geodesic, "seeds", region="tissue", iterations=4)
+        takes(self, cat_surf.vol_dilate_geodesic, "seeds", region="tissue", iterations=4, alternate=True)
+        takes(self, cat_surf.vol_thickness_pbt, "label", voxelsize=[0.5] * 3, correct_thickness=0.0)
 
     def test_the_library_knows_every_option_of_the_segmentation(self):
         known = unified.cat_surf().vol_unified_seg_defaults()
@@ -79,8 +81,21 @@ class TestTheInstalledT1Prep(unittest.TestCase):
         takes(self, folder, MNI_FOLDER)
         table = Path(importlib.util.find_spec("t1prep").origin).parent / "data" / "templates.tsv"
         listed = table.read_text()
-        for name in (*unified.TEMPLATES, f"{cleanup.VESSEL_ATLAS}.nii.gz", "Neuromorphometrics.nii.gz"):
-            self.assertIn(name, listed)
+        for name in (*unified.TEMPLATES, f"{cleanup.VESSEL_ATLAS}.nii.gz", f"{lesions.ATLAS}.nii.gz",
+                     "Neuromorphometrics.nii.gz", "Hammers.nii.gz"):
+            self.assertIn(f"/{name}", listed)
+
+    def test_it_has_the_networks_and_their_files(self):
+        from t1prep.nn.architectures import get_architecture
+        from t1prep.nn.network import read_network
+        from t1prep.nn.weights import load_safetensors, save_safetensors
+
+        for task in tasks.TASKS.values():
+            takes(self, get_architecture(task.network["arch"]).forward, "operations", "weights", "x")
+        takes(self, read_network, "file")
+        takes(self, load_safetensors, "file")
+        takes(self, save_safetensors, "file", "arrays", {"run": "header"})
+        self.assertIsNotNone(importlib.util.find_spec("t1prep.nn.backends.tinygrad_backend"))
 
 
 if __name__ == "__main__":

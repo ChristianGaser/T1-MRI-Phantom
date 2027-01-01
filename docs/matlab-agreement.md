@@ -127,6 +127,6 @@ The MATLAB code was left as it is. Images made with it carry these properties, a
 | Step | `mri_simulate.m` | `t1sim` | Why |
 | --- | --- | --- | --- |
 | Atrophy | CSF fraction scaled inside the region | A deformation: thinning, or a change of volume | See [Which kind of atrophy](anatomy.md#which-kind-of-atrophy) |
-| Vessels | CAT12's atlas partitioning | T1Prep's detection and voxels brighter than white matter | The partitioning is not available in Python |
+| Vessels | CAT12's atlas partitioning | CAT-Surface's detection (`cat_surf.vol_vessels`) and voxels brighter than white matter | The partitioning is not available in Python |
 | Grid of the anatomy | The grid of the scan, at its voxel size; resampled for a thickness | The scan at 0.5 mm along its own axes (default), or the affinely registered 0.5 mm grid (`space="template"`) | One grid for every change of the anatomy, fine enough for partial volumes; the registered grid for training data in template space |
 | Names | The seed of a simulated bias field is not in the name | `Rf20T2S7` for a seed of 7; a gain of tissue is `...Plus10` | Different settings gave the same file name |
