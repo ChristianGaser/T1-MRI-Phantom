@@ -2,11 +2,9 @@
 
 ``openneuro_train.csv`` next to this file names them, with their size and the
 MD5 sum OpenNeuro's bucket reports, so a download can be checked and a scan
-is recognised under any other name.  It was drawn from the tables of
-deepmriprep-train (https://github.com/wwu-mmll/deepmriprep-train, MIT License).
-:func:`select` draws the next one from ``openneuro_candidates.csv``, scans of
-OpenNeuro that were downloaded and measured, with their atrophy, noise and
-contrast.  That table is not here yet.
+is recognised under any other name.  :func:`select` drew it from
+``openneuro_candidates.csv``: scans of OpenNeuro that were downloaded, measured
+(noise, contrast, atrophy) and looked at.  ``docs/training.md`` says how.
 
 **Keeping validation data out.**  A network that has seen an anatomy is no
 longer tested by it, and no augmentation changes that (``docs/training.md``).
@@ -48,7 +46,7 @@ EXCLUSIONS = Path(__file__).with_name("exclude.txt")
 BUCKET = "https://s3.amazonaws.com/openneuro.org/"
 
 COLUMNS = ("filename", "ds", "subject", "t1", "age", "sex", "diagnosis", "edge", "volume", "field", "vendor", "tiv_ml",
-           "csf_share", "ventricles_ml", "noise", "contrast", "cnr", "bytes", "md5", "split")
+           "csf_share", "ventricles_ml", "atrophy_by", "noise", "contrast", "cnr", "bytes", "md5", "split")
 
 #: Scans per age group of the list (lower limit in years -> number).  OpenNeuro
 #: holds mostly people in their twenties; the shape of the brain differs more
@@ -57,9 +55,17 @@ AGE_QUOTAS = {5: 35, 8: 35, 13: 40, 20: 80, 30: 65, 45: 65, 60: 90, 75: 90}
 #: Scans of the list that are chosen for their atrophy, before the age counts.
 ATROPHIED = 80
 #: Longest edge of a voxel in mm that is preferred, and the longest that is taken.
-FINE, COARSEST = 0.9, 1.25
+FINE, COARSEST = 0.9, 1.05
 #: The least ratio of the contrast between GM and WM to the noise, and the least contrast.
-MIN_CNR, MIN_CONTRAST = 5.0, 0.18
+MIN_CNR, MIN_CONTRAST = 5.5, 0.18
+#: The strongest field in tesla.  At 7 T the temporal lobes and the cerebellum
+#: can lose so much signal that white matter is segmented as CSF.
+MAX_FIELD = 3.0
+#: Datasets of one laboratory that may share people under two names.  They are
+#: on the same side of the split.
+RELATED = (("ds000119", "ds000120"), ("ds001486", "ds001894", "ds002886"), ("ds002382", "ds003717", "ds004285"),
+           ("ds002862", "ds003126"), ("ds003452", "ds003465"), ("ds006265", "ds006266"),
+           ("ds007524", "ds007575", "ds009126"), ("ds007752", "ds007763"))
 
 
 # ------------------------------------------------------------------ exclusions
@@ -151,14 +157,19 @@ def head(path: str, tries: int = 4) -> tuple:
 
 
 def atrophy_of(row: dict) -> float:
-    """How far the atrophy of a scan has gone: the share of CSF in the brain, and that of the ventricles again."""
-    return _number(row["csf_share"]) + _number(row["ventricles_ml"]) / _number(row["tiv_ml"])
+    """How far the atrophy of a scan has gone: the share of CSF in the brain, and that of the ventricles again.
+
+    0 for a scan without these columns: the candidates leave them blank for
+    people below 45 unless a first look found atrophy.
+    """
+    atrophy = _number(row["csf_share"]) + _number(row["ventricles_ml"]) / _number(row["tiv_ml"])
+    return 0.0 if math.isnan(atrophy) else atrophy
 
 
 def good(row: dict) -> bool:
-    """Whether a measured scan is good enough to be segmented."""
+    """Whether a measured scan is good enough to be segmented.  A field that is not known is no reason against it."""
     return (_number(row["edge"]) <= COARSEST and _number(row["cnr"]) >= MIN_CNR
-            and _number(row["contrast"]) >= MIN_CONTRAST)
+            and _number(row["contrast"]) >= MIN_CONTRAST and not _number(row["field"]) > MAX_FIELD)
 
 
 def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = ATROPHIED, per_dataset: int = 16,
@@ -179,7 +190,8 @@ def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = 
         per_dataset: Most scans of one dataset.
         held_out: Share of the scans whose datasets are held out for the
             validation during the training.
-        seed: Seed of the draw.
+        seed: Seed of the draw.  With the same seed a list changes only as far
+            as the candidates do.
 
     Returns:
         The rows of the list, sorted by path.
@@ -192,10 +204,13 @@ def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = 
             for row in csv.DictReader(handle):
                 if _number(row["age"]) >= min(quotas) and good(row) and not excluded_by(row["t1"], exclude):
                     pool.setdefault((row["ds"], row["subject"]), row)
-    rng = random.Random(seed)
+
+    def lot(*names):
+        """A random number of its own for everything that is drawn: a scan less leaves the draw of the others as it is."""
+        return hashlib.md5("/".join(map(str, (seed, *names))).encode()).digest()
+
     limits = sorted(quotas, reverse=True)
-    rows = sorted(pool.values(), key=lambda row: row["t1"])
-    rng.shuffle(rows)
+    rows = sorted(pool.values(), key=lambda row: lot(row["t1"]))
     chosen, taken, left = [], Counter(), dict(quotas)
 
     def group(row):
@@ -219,15 +234,17 @@ def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = 
             for row in rows:
                 if group(row) == low and (_number(row["edge"]) < FINE) == fine:
                     waiting[row["ds"]].append(row)
+            turn = 0
             while left[low] > 0 and any(waiting.values()):
-                for ds in rng.sample(sorted(waiting), len(waiting)):
+                turn += 1
+                for ds in sorted(waiting, key=lambda ds: lot(low, turn, ds)):
                     # the sex the group has fewer of
                     sexes = Counter(row["sex"] for row in chosen if group(row) == low)
                     waiting[ds].sort(key=lambda row: sexes[row["sex"]] if row["sex"] in ("f", "m") else math.inf)
                     if waiting[ds] and not take(waiting[ds].pop(0)):
                         waiting[ds] = []
     chosen = [dict(row) for row in chosen]
-    val = _held_out(chosen, held_out, rng)
+    val = _held_out(chosen, held_out, random.Random(seed))
     for row in chosen:
         row["split"] = "val" if row["ds"] in val else "train"
     return sorted(chosen, key=lambda row: row["t1"])
@@ -237,10 +254,12 @@ def _held_out(rows: list, share: float, rng, draws: int = 2000) -> set:
     """Datasets with about a *share* of the rows, of every age and of the atrophied alike."""
     limits = sorted(AGE_QUOTAS, reverse=True)
     strong = sorted((atrophy_of(row) for row in rows), reverse=True)[:max(1, len(rows) // 6)][-1]
+    first = {ds: group[0] for group in RELATED for ds in group}
     kinds = {}
     for row in rows:
         age = next((low for low in limits if _number(row["age"]) >= low), limits[-1])
-        kinds.setdefault(row["ds"], Counter()).update([age] + ["atrophy"] * (atrophy_of(row) >= strong))
+        kinds.setdefault(first.get(row["ds"], row["ds"]), Counter()).update(
+            [age] + ["atrophy"] * (atrophy_of(row) >= strong))
     total = sum(kinds.values(), Counter())
     best, least = set(), math.inf
     for _ in range(draws):
@@ -253,7 +272,7 @@ def _held_out(rows: list, share: float, rng, draws: int = 2000) -> set:
         miss = sum((count[kind] / n - share) ** 2 for kind, n in total.items())
         if miss < least:
             best, least = held, miss
-    return best
+    return {row["ds"] for row in rows if first.get(row["ds"], row["ds"]) in best}
 
 
 # -------------------------------------------------------------------- download

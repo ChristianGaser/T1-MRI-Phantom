@@ -6,6 +6,7 @@ Part of the [documentation of t1sim](../README.md#documentation).
 
 - [What this adds to t1sim](#what-this-adds-to-t1sim)
 - [Step by step](#step-by-step)
+- [The training list](#the-training-list)
 - [How long it takes](#how-long-it-takes)
 - [Is a deformation of the anatomy useful?](#is-a-deformation-of-the-anatomy-useful)
 - [Keeping validation data out](#keeping-validation-data-out)
@@ -25,7 +26,7 @@ For training pairs as files, for the scripts of deepmriprep-train, see [Training
 
 | Part | Module | Does |
 | --- | --- | --- |
-| Training list | `openneuro` | 500 scans of 176 OpenNeuro datasets: exclusions, download, checksums |
+| Training list | `openneuro` | [484 scans of 119 OpenNeuro datasets](#the-training-list): exclusions, download, checksums |
 | Bank | `bank` | Runs the front end once per scan and stores the anatomy, 64 MB each |
 | Generator | `generator`, `contrast`, `augment` | An anatomy and a seed become an image and its exact target |
 | Tasks | `tasks` | Cuts and scales the image as libCAT does before every network |
@@ -98,7 +99,7 @@ T1PREP_MODEL_DIR=$PWD/networks T1Prep sub-01_T1w.nii.gz
   {"steps": 60000, "config": {"noise": {"snr": [15, 60]}, "b0": null, "contrast": {"weights": {"scan": 1, "random": 1}}}}
   ```
 
-- **Disk**: 7.2 GB for the scans and about 32 GB for a bank of all 500.
+- **Disk**: 12.2 GB for the scans and about 31 GB for a bank of all 484.
 - **Memory**, which a Mac shares between CPU and GPU:
 
   | Task | GPU, training / with a validation | Per worker | Per waiting sample, up to two per worker |
@@ -110,17 +111,54 @@ T1PREP_MODEL_DIR=$PWD/networks T1Prep sub-01_T1w.nii.gz
 
   The numbers of the GPU are those tinygrad plans, for half precision; for the first version of the coarse network they were 7.4 GB, and a Mac used 7.3 GB. `--precision single` needs 9.5 / 11.9 GB for `coarse`. If the memory is not enough, use fewer `--workers`; by default they are half the processors, 8 at most, and as many as fit into half the memory with 3 GB each. The first validation makes its images with workers of its own; they are kept in the folder of the run until it is finished, 3.6 GB for `coarse` and 12 GB for `patches`.
 
+## The training list
+
+Most brains on OpenNeuro are young and healthy. Of the 685 scans deepmriprep was trained on (`openneuro_hd.csv`) 44 are of people from 60 years on and 10 from 75 on. The list here turns that around and keeps to scans of good quality.
+
+| Age | Candidates | of these < 0.9 mm | In the list | of these < 0.9 mm |
+| --- | --- | --- | --- | --- |
+| 5 to 7 | 51 | 0 | 35 | 0 |
+| 8 to 12 | 50 | 20 | 35 | 20 |
+| 13 to 19 | 60 | 58 | 40 | 40 |
+| 20 to 29 | 72 | 70 | 72 | 70 |
+| 30 to 44 | 57 | 55 | 57 | 55 |
+| 45 to 59 | 71 | 41 | 65 | 41 |
+| 60 to 74 | 213 | 180 | 90 | 86 |
+| 75 and more | 352 | 25 | 90 | 13 |
+| All | 926 | 449 | 484 | 325 |
+
+- **Atrophy comes first.** 80 scans are those with the strongest atrophy of all candidates, whatever the age or diagnosis: the share of CSF in the brain plus that of the ventricles. Half of them have ventricles of more than 84 ml, the largest 147 ml.
+- **Voxels below 0.9 mm are preferred**, and 1 mm is the coarsest. Small children and very old people were hardly ever scanned finer than 1 mm.
+- **Quality.** The contrast between GM and WM is at least 5.5 times the noise, and the field at most 3 T: of two 7 T scans that were segmented, one had lost so much signal in the temporal lobes and the cerebellum that white matter became CSF. The whole brain is in the image, and the head is there.
+- **Left out:** stroke, tumours, brain injury, epilepsy surgery, multiple sclerosis, the validation data, copies of other datasets, computed or filtered images, and MP2RAGE images with noise around the head. A first look at two slices of every candidate took out another 25, one of them with a large cyst.
+- **Local gaps filled with CSF are left out, too**, because they point to an old infarct and not to atrophy. Every brain was brought into the space of the template. Two measures were compared with brains of the same age group (below 45, or from 45 on) and a similar amount of CSF, and with the other side of the same brain: the CSF around a place, and the width of the CSF space it lies in. Every scan of the list was then looked at in 12 slices. This took out 39 brains with a clear or doubtful gap or another abnormality, 46 more by the measure alone, and 6 for artefacts, bias or a cropped brain.
+- **Held out** are 49 scans of 12 datasets, with children, old people and atrophy among them. Datasets of one laboratory that may share people are on the same side.
+
+**Upgrading an existing bank:** Build this revised list into a new, empty bank directory using `t1sim-train bank --bank <new-directory>` with your usual scan and exclusion options, and use that directory for preview and training. Reusing the old directory does not update completed anatomies' splits or remove scans excluded from the new list, so it can mix training and validation datasets.
+
+What the list does not have:
+
+- **Dementia is rare.** OpenNeuro has T1w scans of two people with a diagnosis of Alzheimer's disease; one is in the list, with 9 people with mild cognitive impairment. The atrophy is mostly that of old age, Parkinson's disease and ataxia. Scans of your own close the gap: `t1sim-train bank <scans> --bank data/bank --exclude <your validation data>`.
+- **Infarcts can still be among the scans.** A first version of the list had three that two slices per brain did not show. The measures rank those three 9th, 65th and 172nd of 1064 scans, so they sort the brains for a look and do not decide. Small infarcts in the white matter and the basal ganglia are not searched for.
+- **Atrophy is measured for some scans and estimated for others.** `atrophy_by` says which: `segmentation` for 101 candidates, `estimate` for 542 more from 45 years on, from the intensities in the space of the template. In brains with both, the estimate explains 90% of the variance (129 brains, each left out of its own fit); its error is 0.021, where the 80 strongest range from 0.36 to 0.48. People below 45 have neither unless a first look found atrophy.
+
+`openneuro_candidates.csv` has all measurements. Another list, with more atrophy for example, is drawn from it with:
+
+```bash
+t1sim-train list --atrophied 120 --per-dataset 20 --out my_list.csv
+```
+
 ## How long it takes
 
 **A step is one update of the weights from one new image.** There is no fixed set of augmented images. Every image is simulated for its step, from the next anatomy in a shuffled order, with a contrast, deformation, bias field, resolution and noise of its own, and never used again. For `patches` a step is one simulated volume, of which 4 patches give 4 updates.
 
-| Task | Steps | Images per anatomy, for 448 | Operations per update | Loaded from memory | CPU time per image |
+| Task | Steps | Images per anatomy, for 435 | Operations per update | Loaded from memory | CPU time per image |
 | --- | --- | --- | --- | --- | --- |
-| `box` | 20000 | 45 | 27 billion | 0.02 TB | 0.6 s |
-| `brain` | 20000 | 45 | 215 billion | 0.13 TB | 3.8 s |
-| `coarse_half` | 40000 | 89 | 329 billion | 0.17 TB | 0.6 s |
-| `coarse` | 15000 | 33 | 2630 billion | 1.33 TB | 7.1 s |
-| `patches` | 10000, 4 updates each | 22 | 432 billion | 0.22 TB | 14 s |
+| `box` | 20000 | 46 | 27 billion | 0.02 TB | 0.6 s |
+| `brain` | 20000 | 46 | 215 billion | 0.13 TB | 3.8 s |
+| `coarse_half` | 40000 | 92 | 329 billion | 0.17 TB | 0.6 s |
+| `coarse` | 15000 | 34 | 2630 billion | 1.33 TB | 7.1 s |
+| `patches` | 10000, 4 updates each | 23 | 432 billion | 0.22 TB | 14 s |
 
 The time of a run is the steps times the larger of two times: that of the updates on the GPU, which `t1sim-train benchmark` measures, and the CPU time per image divided by the number of workers. The CPU times are those of one core of a server; the log of a run has the real ones. The network that sees the most is the slowest by far: the volume of `coarse` has 6 times as many voxels as a patch.
 
@@ -180,7 +218,7 @@ Exclude whole datasets (`--datasets`) and not only subjects: scans of one scanne
 
 **This concerns the networks T1Prep has now as well.** deepbet was built from 7837 images of 191 OpenNeuro datasets ([Fisch et al. 2024](https://doi.org/10.1016/j.compbiomed.2024.108845)), deepmriprep on the 685 scans of `openneuro_hd.csv`. On validation data from OpenNeuro they have the advantage new networks are denied, and a comparison between old and new is not fair to the new ones.
 
-What no tool here finds: one person scanned for two datasets under two names.
+What no tool here finds: one person scanned for two datasets under two names. For the list of `t1sim` the position of the image in space was compared as well, which shows a copy under another number: no scan lies like one of the 738 scans of the validation datasets. That found `ds002620`, a copy of `ds002366`.
 
 ## What else a training like this needs
 
@@ -196,7 +234,7 @@ Points that are easy to miss, and what is done about them.
 | **Deep grey nuclei** | The ground truth reads them as mixtures of GM and WM. That is true of their T1w intensity only | An offset of their own per structure |
 | **Bias field before and after its correction** | The coarse network sees the image once uncorrected, the patch networks see it corrected | Up to 60% for `coarse`, up to 20% for `patches` |
 | **Denoised input** | T1Prep filters the scan before the networks see it | An SNR of up to 100, and one image in ten without noise |
-| **Age** | In the tables of deepmriprep-train about two thirds of the people are in their twenties | Six age groups from 5 years on |
+| **Age** | In the tables of deepmriprep-train about two thirds of the people are in their twenties | Eight age groups from 5 years on, 80 brains chosen for their atrophy ([the list](#the-training-list)) |
 | **Failed segmentations** | A wrong anatomy with a perfect target is no noise but a bias | A quality check for every anatomy; those that fail are left out |
 
 What is not solved:
