@@ -811,22 +811,21 @@ class TestAtrophyInThePipeline(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_an_image_of_another_deformation_is_not_replaced(self):
-        """The deformation follows from the ground truth; its cleanup and its lesions are not in the name of the image."""
+        """The deformation follows from the ground truth; its cleanup is not in the name of the image."""
         plain = simulate.ground_truth("/data/sub-07/anat/sub-07_T1w.nii.gz", seg=self.seg, clean=False)
-        others = ({"Cleanup": {"vessels": True, "dura": 4.0, "pve": True}}, {"Lesions": "label"})
+        cleanup = {"vessels": True, "dura": 4.0, "pve": True}
         for truth, refused in ((self.one, True), (plain, False)):
             acquired = simulate.acquire(truth, grid="working")
-            for changed in others:
-                with self.subTest(changed=changed, refused=refused), tempfile.TemporaryDirectory() as folder:
-                    simulate.write(truth, acquired, out_dir=folder)
-                    other = dict(truth, settings={**truth["settings"], **changed}, cleaned="Cleanup" in changed)
-                    if refused:
-                        with self.assertRaisesRegex(FileExistsError, f"the image of .*{next(iter(changed))}"):
-                            simulate.write(other, acquired, out_dir=folder)
-                    else:                               # one image with two ground truths
+            with self.subTest(refused=refused), tempfile.TemporaryDirectory() as folder:
+                simulate.write(truth, acquired, out_dir=folder)
+                other = dict(truth, settings={**truth["settings"], "Cleanup": cleanup}, cleaned=True)
+                if refused:
+                    with self.assertRaisesRegex(FileExistsError, "the image of .*Cleanup"):
                         simulate.write(other, acquired, out_dir=folder)
-                        self.assertEqual(len(list(Path(folder).glob("*_dseg.nii.gz"))), 2)
-                        self.assertEqual(len(list(Path(folder).glob("*_T1w.nii.gz"))), 1)
+                else:                                   # one image with two ground truths
+                    simulate.write(other, acquired, out_dir=folder)
+                    self.assertEqual(len(list(Path(folder).glob("*_dseg.nii.gz"))), 2)
+                    self.assertEqual(len(list(Path(folder).glob("*_T1w.nii.gz"))), 1)
 
     def test_every_region_reaches_what_was_asked_for(self):
         done = self.both["parameters"]["Atrophy"]

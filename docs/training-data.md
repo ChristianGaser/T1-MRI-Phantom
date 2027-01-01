@@ -46,7 +46,7 @@ Keep the training data in a folder of its own. A validation set of the same scan
 
 ## How the files are paired
 
-`pair_simulations` of deepmriprep-train splits a name into what precedes `desc`, the `desc` label and the suffix. An image belongs to the ground truth with the same first part whose `desc`, without `Clean`, ends the `desc` of the image. `t1sim` writes exactly that, except with [`lesions="label"`](lesions.md#options): `WmhLabelled` is in the name of the ground truth and not in that of the image, so the two are not paired.
+`pair_simulations` of deepmriprep-train splits a name into what precedes `desc`, the `desc` label and the suffix. An image belongs to the ground truth with the same first part whose `desc`, without `Clean`, ends the `desc` of the image. `t1sim` writes exactly that.
 
 `2b_prep_simulate.py` also needs the grey matter fraction, `..._label-GM_probseg.nii.gz` next to the label map. From it and the label map it derives its `nogm` target: the voxels in which the label map, read as a mixture of the two tissues next to its value, holds more grey matter than the fraction says. Those are the mixtures of CSF and WM around the ventricles, whose label lies between 1 and 3 while they hold no grey matter (see [Cleaning the ground truth](cleanup.md)).
 

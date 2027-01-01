@@ -280,6 +280,10 @@ def from_truth(truth: dict, name: str, about: dict = None) -> dict:
     if truth.get("space") != "template" or truth["label"].shape != WORKING_SHAPE:
         raise ValueError("the bank is made from an anatomy in template space on T1Prep's working grid "
                          "(simulate.ground_truth(scan, space='template'))")
+    settings = truth.get("settings", {})
+    lesions = truth.get("lesions") if settings.get("Lesions") == "label" else None
+    if lesions is not None and settings.get("Atrophy"):
+        raise ValueError("the training bank requires lesions='fill' or 'keep' with atrophy")
     white = float(truth["means"]["WM"])
     fractions, image_fractions, label = truth["fractions"], truth["image_fractions"], truth["label"]
     brain = _with_arteries(label > 0, truth["corrected"] > BRIGHT * white, grid_voxel_size(truth["affine"]))
@@ -299,7 +303,6 @@ def from_truth(truth: dict, name: str, about: dict = None) -> dict:
 
     crop = simulate.DEEPMRIPREP_CROP
     # the hyperintensities are a tissue of their own, as dark as the scan has them and white matter by their label
-    lesions = truth.get("lesions") if truth.get("settings", {}).get("Lesions") == "label" else None
     lesions = None if lesions is None or not lesions[crop].any() else np.where(
         lesions[crop], np.clip(1 - image_fractions[crop][..., 2], 0, 1), 0)
     seg = {"tissues": _bytes(fractions[crop], brain[crop]), "structures": structures[crop].copy(),

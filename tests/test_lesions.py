@@ -1,5 +1,6 @@
 """White matter hyperintensities: which dark places are found, and what becomes of them."""
 
+import importlib.util
 import json
 import sys
 import tempfile
@@ -25,6 +26,7 @@ def brain():
     return label.astype(np.float32), regions, (x, y, z), radius
 
 
+@unittest.skipUnless(importlib.util.find_spec("cat_surf"), "needs cat-surf")
 class Detection(unittest.TestCase):
     def setUp(self):
         self.label, self.regions, self.at, self.radius = brain()
@@ -129,20 +131,21 @@ class TheGroundTruth(unittest.TestCase):
                 truth = self.truth(how)
                 files = simulate.write(truth, simulate.acquire(truth, snr=40, grid="working"), out_dir=folder)
                 names[how] = (files["T1w"].name, files["dseg"].name)
-            self.assertEqual(names["keep"][0], names["label"][0])         # one image, two ground truths
-            self.assertEqual(len({dseg for _, dseg in names.values()}), 3)
+            for kind in zip(*names.values()):                             # an image and a ground truth each
+                self.assertEqual(len(set(kind)), 3)
             self.assertIn("WmhFilled", names["fill"][0])
+            self.assertIn("WmhLabelled", names["label"][0])
             sidecar = json.loads((Path(folder) / names["label"][1].replace(".nii.gz", ".json")).read_text())
             self.assertEqual(sidecar["GroundTruthSettings"]["Lesions"], "label")
 
     def test_a_rebuilt_cortex_is_another_image(self):
-        """With a thickness the cortex is made without the lesions, so the two images of one name differ."""
+        """With a thickness the cortex is made without the lesions: another image, and another file."""
         keep, label = (self.truth(how, thickness=1.5) for how in ("keep", "label"))
         self.assertFalse(np.array_equal(keep["ideal"], label["ideal"]))
         with tempfile.TemporaryDirectory() as folder:
-            simulate.write(keep, simulate.acquire(keep, grid="working"), out_dir=folder)
-            with self.assertRaisesRegex(FileExistsError, "the image of .*Lesions"):
-                simulate.write(label, simulate.acquire(label, grid="working"), out_dir=folder)
+            written = {simulate.write(truth, simulate.acquire(truth, grid="working"), out_dir=folder)["T1w"]
+                       for truth in (keep, label)}
+            self.assertEqual(len(written), 2)
 
 
 if __name__ == "__main__":

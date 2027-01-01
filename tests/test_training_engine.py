@@ -516,6 +516,13 @@ class Bank(unittest.TestCase):
         self.assertEqual(bank.problems(good), [])
         self.assertEqual(bank.problems({**good, "likeness": 0.5, "cut": 0.1}), ["likeness", "cut"])
 
+    def test_labelled_lesions_and_an_atrophy_are_refused(self):
+        """The mask is that of the anatomy before the atrophy."""
+        truth = {"space": "template", "label": np.empty(bank.WORKING_SHAPE), "lesions": np.ones((2, 2, 2), bool),
+                 "settings": {"Lesions": "label", "Atrophy": [{"change": -0.1}]}}
+        with self.assertRaisesRegex(ValueError, "'fill' or 'keep'"):
+            bank.from_truth(truth, "toy")
+
     def test_from_truth(self):
         """The two anatomies of a ground truth, on a small working grid and an oblique scan."""
         import nibabel as nib

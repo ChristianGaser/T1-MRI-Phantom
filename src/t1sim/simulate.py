@@ -796,14 +796,12 @@ def _image_settings(truth: dict, acquired: dict, settings: dict) -> dict:
 
     Returns:
         The settings of the acquisition and of the anatomy.  The image
-        shows what the cleanup and ``lesions="label"`` correct, so they do
-        not count, unless the anatomy was changed after them.
+        shows what the cleanup corrects, so that does not count, unless
+        the anatomy was changed after it.
     """
     settings = {**settings, **acquired["settings"]}
     if not settings["Atrophy"]:
         settings.pop("Cleanup")
-        if not settings["Thickness"] and settings.get("Lesions") == "label":
-            settings.pop("Lesions")
     return settings
 
 
@@ -879,8 +877,8 @@ def write(truth: dict, acquired: dict, out_dir=None, derivatives: bool = True,
                 f"{bids.resolution_entity(grid_voxel_size(affine))}")
         code = bids.TEMPLATE_CODE
     anat = truth["tags"]
-    lesions = truth["settings"].get("Lesions")              # with "label" the image is that of a simulation without it
-    image_desc = acquired["tags"] + anat + (_LESION_TAGS["fill"] if lesions == "fill" else "") or "simu"
+    lesions = truth["settings"].get("Lesions")
+    image_desc = acquired["tags"] + anat + _LESION_TAGS.get(lesions, "") or "simu"
     truth_desc = anat + _LESION_TAGS.get(lesions, "") + ("Clean" if truth["cleaned"] else "")
     truth_base = base + (f"_desc-{truth_desc}" if truth_desc else "")
     settings = {**truth["settings"], "Grid": acquired["parameters"]["Grid"],
