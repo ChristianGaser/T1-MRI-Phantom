@@ -233,7 +233,7 @@ def _identity(shape) -> np.ndarray:
     return np.stack(np.meshgrid(*[np.arange(n, dtype=np.float32) for n in shape], indexing="ij"))
 
 
-def _exponential(velocity: np.ndarray, steps: int = 7) -> np.ndarray:
+def exponential(velocity: np.ndarray, steps: int = 7) -> np.ndarray:
     """Displacement of the flow of a stationary velocity field over unit time.
 
     Scaling and squaring: the field is divided by 2**steps, which makes it a
@@ -309,7 +309,7 @@ def _volume_flow(fractions, roi, fine_vx, change, tissue_index, reach, resolutio
         lost = np.sum(np.expm1(amplitude * sink))
         gain = brentq(lambda b: np.sum(np.expm1(b * source)) + lost, -50, 50)
         velocity = _velocity(smooth(amplitude * sink + gain * source, 1.5 * vx, vx), vx)
-        jac = _jacobian(_exponential(velocity))
+        jac = _jacobian(exponential(velocity))
         return velocity, jac, float(np.sum(sink * (jac - 1)) / np.sum(sink))
 
     # The divergence stays where it was while the tissue moves, so the change
@@ -327,8 +327,8 @@ def _volume_flow(fractions, roi, fine_vx, change, tissue_index, reach, resolutio
     # to the fine grid: positions and displacements both scale with the grids
     scale = zoom[:, None, None, None].astype(np.float32)
     at_coarse = (_identity(shape) + 0.5) * scale - 0.5
-    backward = _sample(_exponential(-velocity), at_coarse) / scale
-    forward = _sample(_exponential(velocity), at_coarse) / scale
+    backward = _sample(exponential(-velocity), at_coarse) / scale
+    forward = _sample(exponential(velocity), at_coarse) / scale
     return backward, forward, _sample(jac[None], at_coarse)[0], achieved
 
 
@@ -369,7 +369,7 @@ def _thinning_flow(fractions, label, roi, fine_vx, change, tissue_index, reach, 
     rate = np.log1p(change)
     for iteration in range(5):
         velocity = rate * unit
-        forward = _exponential(velocity)
+        forward = exponential(velocity)
         jac = _jacobian(forward)
         achieved = float(np.sum(sink * (jac - 1), dtype=np.float64) / np.sum(sink, dtype=np.float64))
         if verbose:
@@ -383,7 +383,7 @@ def _thinning_flow(fractions, label, roi, fine_vx, change, tissue_index, reach, 
     backward_fine = np.zeros((3,) + shape, dtype=np.float32)
     forward_fine = np.zeros((3,) + shape, dtype=np.float32)
     jac_fine = np.ones(shape, dtype=np.float32)
-    backward_fine[full] = _exponential(-velocity)
+    backward_fine[full] = exponential(-velocity)
     forward_fine[full] = forward
     jac_fine[box] = jac
     return backward_fine, forward_fine, jac_fine, achieved

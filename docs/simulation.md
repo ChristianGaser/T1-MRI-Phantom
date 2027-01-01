@@ -187,7 +187,7 @@ t1sim sub-01_T1w.nii.gz --thickness 2.5                             # a cortex o
 t1sim sub-*_T1w.nii.gz --space template --grid deepmriprep --resolution 1 --upsample --bias-type 2 scan   # training data
 ```
 
-`t1sim --help` lists the options of the command line; the dicts of `clean`, `motion` and `ringing` and the options `tissues` and `reach` of an atrophy are available from Python only. Several values of `--snr` or `--seed` give several images of one ground truth. Wrong options are reported before the front end runs. A scan that fails is reported and the next one follows; the exit code is then 1. Without the installed command: `python -m t1sim.simulate`.
+`t1sim --help` lists the options of the command line; the dicts of `clean`, `motion` and `ringing` and the options `tissues` and `reach` of an atrophy are available from Python only. Several values of `--snr` or `--seed` give several images of one ground truth. Wrong options are reported before the front end runs. A scan that fails is reported and the next one follows; the exit code is then 1. Without the installed command: `python -m t1sim.cli`.
 
 ## How long it takes
 

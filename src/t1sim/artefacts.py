@@ -33,25 +33,13 @@ import numpy as np
 from scipy import fft as sp_fft
 from scipy import ndimage
 
-from ._volume import grid_voxel_size, smooth, voxel_size
+from ._volume import grid_voxel_size, linear_weights, smooth, voxel_size
 
 #: Smoothness of a simulated bias field: FWHM in mm of its final smoothing.
 BIAS_FWHM_MM = 15.0
 
 
 # ------------------------------------------------------------------ bias field
-def _linear_weights(n_in: int, positions: np.ndarray) -> np.ndarray:
-    """Matrix that interpolates n_in samples linearly at *positions* (in samples)."""
-    positions = np.clip(positions, 0, n_in - 1)
-    low = np.minimum(np.floor(positions).astype(int), max(n_in - 2, 0))
-    frac = positions - low
-    weights = np.zeros((positions.size, n_in), dtype=np.float64)
-    rows = np.arange(positions.size)
-    weights[rows, low] += 1 - frac
-    weights[rows, np.minimum(low + 1, n_in - 1)] += frac
-    return weights
-
-
 def _along_axes(volume: np.ndarray, matrices) -> np.ndarray:
     """Apply one matrix per axis: out = M0 x M1 x M2 applied to the volume."""
     out = volume
@@ -62,7 +50,7 @@ def _along_axes(volume: np.ndarray, matrices) -> np.ndarray:
 
 def _resize_linear(volume: np.ndarray, shape) -> np.ndarray:
     """Trilinear interpolation onto a grid whose corner voxels are those of the volume."""
-    return _along_axes(volume, [_linear_weights(n, np.linspace(0, n - 1, m))
+    return _along_axes(volume, [linear_weights(n, np.linspace(0, n - 1, m))
                                 for n, m in zip(volume.shape, shape)])
 
 

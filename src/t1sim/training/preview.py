@@ -29,7 +29,7 @@ def preview(settings: train.Settings, path, count: int = 8) -> Path:
         raise ValueError(f"no anatomies in {settings.bank}")
     samples = train.Samples(settings, files, count=count)
     figure, axes = plt.subplots(4, count, figsize=(2.2 * count, 9.2), squeeze=False)
-    for i, (x, y) in enumerate(train._batches(samples, 1, min(settings.workers, count))):
+    for i, (x, y) in enumerate(train.batches(samples, 1, min(settings.workers, count))):
         x, y = x[0, 0], y[0, 0]
         for row, slices in enumerate(((slice(None), slice(None), x.shape[2] // 2), (x.shape[0] // 2,))):
             for k, volume in enumerate((x, y)):
@@ -132,9 +132,9 @@ def compare(settings: train.Settings, sources: list, split: str = "val", report=
         patches = None
         if settings.task == "patches":
             settings = train.Settings(**{**vars(settings), "specialise": True})
-            patches = train._Patches(settings, engine)
+            patches = train.Patches(settings, engine)
             weights *= tasks.N_PATCH_MODELS // len(weights)
-            patches.states = {i: train._fresh(w) for i, w in enumerate(weights)}
+            patches.states = {i: train.fresh(w) for i, w in enumerate(weights)}
         out[str(source)] = found = train.summary(
             train.evaluate(settings, train.answer_with(settings, engine, patches), files))
         report(f"{source}: " + ", ".join(f"{key} {value:.4f}" for key, value in found.items()))

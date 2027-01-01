@@ -287,7 +287,7 @@ def _ahead(samples, workers: int):
         pool.shutdown(wait=False, cancel_futures=True)
 
 
-def _batches(samples, batch: int, workers: int):
+def batches(samples, batch: int, workers: int):
     """The samples of a dataset in batches of numpy arrays, made ahead by *workers* processes; 0: by this one."""
     pending = []
     for sample in _ahead(samples, workers) if workers > 0 else (samples[i] for i in range(len(samples))):
@@ -335,7 +335,7 @@ def errors(task: str, answer: np.ndarray, truth: np.ndarray, tissues=("CSF", "GM
     return out
 
 
-class _Patches:
+class Patches:
     """The patch networks at work: the coarse label map as second input, and 1 or 18 states of one engine."""
 
     def __init__(self, settings: Settings, engine):
@@ -384,14 +384,14 @@ def evaluate(settings: Settings, answer, files: list, contrasts=VALIDATION_CONTR
     kind = "tissues" if settings.output == "tissues" else tasks.TASKS[settings.task].loss
     source = cases if keep is None else Stored(cases, keep)
     workers = 0 if keep is not None and source.complete else min(settings.workers, len(cases))
-    for (path, contrast, _), (x, y) in zip(cases.cases, _batches(source, 1, workers)):
+    for (path, contrast, _), (x, y) in zip(cases.cases, batches(source, 1, workers)):
         meta = bank.read_meta(path)
         rows.append({"name": meta["name"], "contrast": contrast,
                      **errors(kind, answer(x[0]), y[0], cases.samples[contrast].generator.names(meta))})
     return rows
 
 
-def answer_with(settings: Settings, engine, patches: _Patches = None):
+def answer_with(settings: Settings, engine, patches: Patches = None):
     """``x -> answer`` of a network in training, for :func:`evaluate`.
 
     For the patch networks the answer is the label map put together from all 27
@@ -490,7 +490,8 @@ def _start_weights(settings: Settings, options: dict) -> dict:
     return out
 
 
-def _fresh(weights: dict) -> dict:
+def fresh(weights: dict) -> dict:
+    """The state of an engine that starts from *weights*."""
     zeros = {name: np.zeros_like(value) for name, value in weights.items()}
     return {**{f"weights/{k}": v for k, v in weights.items()}, **{f"m/{k}": v for k, v in zeros.items()},
             **{f"v/{k}": v for k, v in zeros.items()}, "steps": np.array([0], dtype=np.int64)}
@@ -546,7 +547,7 @@ def run(settings: Settings, folder, report=print) -> dict:
         report(f"continuing at step {first}")
     else:
         _, _, options, _ = setup(settings, bank.read_meta(train[0]))
-        states = {i: _fresh(w) for i, w in _start_weights(settings, options).items()}
+        states = {i: fresh(w) for i, w in _start_weights(settings, options).items()}
     (folder / "run.json").write_text(json.dumps(header, indent=1))
 
     _, _, options, loss = setup(settings, bank.read_meta(train[0]))
@@ -554,7 +555,7 @@ def run(settings: Settings, folder, report=print) -> dict:
     engine = Engine(options["arch"], weights, loss, settings.device, settings.precision == "half", settings.beam)
     patches = None
     if settings.task == "patches":
-        patches = _Patches(settings, engine)
+        patches = Patches(settings, engine)
         models = range(tasks.N_PATCH_MODELS) if settings.specialise else (0,)
         # networks that start from a shared one
         patches.states = {i: states.get(i, states[min(states)]) for i in models}
@@ -594,7 +595,7 @@ def run(settings: Settings, folder, report=print) -> dict:
     # a run that is complete may have been stopped in its last validation
     found = check(first) if first == settings.steps else {}
     losses, began, waited, mark = [], time.time(), 0.0, time.time()
-    for step, (x, y) in enumerate(_batches(samples, settings.batch, settings.workers), start=first):
+    for step, (x, y) in enumerate(batches(samples, settings.batch, settings.workers), start=first):
         waited += time.time() - mark
         lr = learning_rate(step, settings.steps, settings.lr)
         if patches is None:

@@ -1,10 +1,11 @@
 """Operations on volumes that several modules share.
 
 Smoothing as SPM does it, distances and the morphology built on them, with
-all sizes in mm.  ``matlab/mri_simulate.m`` takes these from SPM
-(``spm_smooth``) and CAT12 (``cat_bwdist``, ``cat_vol_morph``); the functions
-here follow their definitions, so that a port of an algorithm keeps its
-parameters.
+all sizes in mm, and the matrices of grids and of linear interpolation.
+``matlab/mri_simulate.m`` takes the smoothing, the distances and the
+morphology from SPM (``spm_smooth``) and CAT12 (``cat_bwdist``,
+``cat_vol_morph``); the functions here follow their definitions, so that a
+port of an algorithm keeps its parameters.
 
 Volumes are 3-D numpy arrays indexed ``[x, y, z]``; ``vx`` is the voxel size
 in mm, a scalar or one value per axis.
@@ -30,6 +31,13 @@ def voxel_size(vx) -> np.ndarray:
 def grid_voxel_size(affine) -> np.ndarray:
     """Voxel size in mm of a grid, from its voxel-to-world matrix."""
     return np.sqrt((np.asarray(affine, dtype=np.float64)[:3, :3] ** 2).sum(0))
+
+
+def crop_affine(affine: np.ndarray, crop: tuple) -> np.ndarray:
+    """The voxel-to-world matrix of a part of a grid."""
+    shift = np.eye(4)
+    shift[:3, 3] = [c.start or 0 for c in crop]
+    return affine @ shift
 
 
 def bounding_box(mask: np.ndarray, margin: int = 0) -> tuple:
@@ -79,6 +87,18 @@ def smooth(volume: np.ndarray, fwhm, vx=1.0) -> np.ndarray:
             out = ndimage.correlate1d(out, _smoothing_kernel(fwhm[axis]).astype(np.float32),
                                       axis=axis, mode="constant", cval=0.0)
     return out
+
+
+def linear_weights(n_in: int, positions: np.ndarray) -> np.ndarray:
+    """Matrix that interpolates n_in samples linearly at *positions* (in samples)."""
+    positions = np.clip(positions, 0, n_in - 1)
+    low = np.minimum(np.floor(positions).astype(int), max(n_in - 2, 0))
+    frac = positions - low
+    weights = np.zeros((positions.size, n_in), dtype=np.float64)
+    rows = np.arange(positions.size)
+    weights[rows, low] += 1 - frac
+    weights[rows, np.minimum(low + 1, n_in - 1)] += frac
+    return weights
 
 
 def distance(mask: np.ndarray, vx=1.0) -> np.ndarray:

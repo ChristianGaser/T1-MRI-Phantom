@@ -17,7 +17,8 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from t1sim import artefacts, bids, frontend, simulate  # noqa: E402
+from t1sim import artefacts, bids, cli, frontend, simulate  # noqa: E402
+from t1sim._volume import crop_affine  # noqa: E402
 
 try:
     import torch  # noqa: F401
@@ -117,10 +118,12 @@ def _seg(shape=(40, 44, 36)):
     grid = np.stack(np.meshgrid(*[np.arange(n, dtype=np.float32) for n in shape], indexing="ij"), -1)
     fractions = frontend.fractions_from_label(label)
     # as in the front end, the label map is that of the fractions: at the rim of the brain a voxel is CSF or nothing
+    affine = np.diag([0.5, 0.5, 0.5, 1.0])
     return {"label": frontend.label_from_fractions(fractions), "normalised": label.copy(), "fractions": fractions,
-            "corrected": corrected, "mask": label > 0, "means": means,
-            "grid": nib.Nifti1Image(np.zeros(shape, np.uint8), np.diag([0.5, 0.5, 0.5, 1.0])),
-            "iy": grid, "template_mat": np.diag([0.5, 0.5, 0.5, 1.0])}
+            "corrected": corrected, "mask": label > 0, "means": means, "params": {"skullstripped": False},
+            "grid": nib.Nifti1Image(np.zeros(shape, np.uint8), affine), "space": "template",
+            "template_affine": affine, "template_grid": {"shape": shape, "affine": affine},
+            "world": np.eye(4), "scan": nib.Nifti1Image(corrected, affine), "iy": grid, "template_mat": affine}
 
 
 class TestThePipeline(unittest.TestCase):
@@ -344,7 +347,7 @@ class TestThePipeline(unittest.TestCase):
             with self.subTest(options), mock.patch("t1sim.frontend.segment", side_effect=AssertionError("it ran")), \
                     contextlib.redirect_stderr(io.StringIO()) as said:
                 with self.assertRaises(SystemExit) as stopped:
-                    simulate.main(["x_T1w.nii.gz", *options])
+                    cli.main(["x_T1w.nii.gz", *options])
                 self.assertEqual(stopped.exception.code, 2)
                 self.assertIn("t1sim: error: ", said.getvalue())
         with mock.patch("t1sim.frontend.segment", side_effect=AssertionError("it ran")):
@@ -353,6 +356,11 @@ class TestThePipeline(unittest.TestCase):
             with mock.patch("t1sim.atlas.template_folder", return_value=Path(__file__).parent):
                 with self.assertRaisesRegex(FileNotFoundError, "Hamers"):
                     simulate.ground_truth("x_T1w.nii.gz", atrophy={"atlas": "Hamers", "regions": [28], "change": -0.1})
+
+    def test_an_older_installation_still_finds_the_command_line(self):
+        with mock.patch("t1sim.cli.main", return_value=0) as run:
+            self.assertEqual(simulate.main(["x_T1w.nii.gz"]), 0)
+        run.assert_called_once_with(["x_T1w.nii.gz"])
 
     def test_a_scan_that_fails_does_not_end_the_run(self):
         def segment(scan, **options):
@@ -364,9 +372,9 @@ class TestThePipeline(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()) as errors, contextlib.redirect_stdout(io.StringIO()) as said:
             scans = [f"sub-0{i}_T1w.nii.gz" for i in (1, 2, 3)]
             options = ["--no-clean", "--grid", "working", "--out-dir", folder]
-            self.assertEqual(simulate.main([*scans, *options]), 1)
+            self.assertEqual(cli.main([*scans, *options]), 1)
             self.assertEqual(len(list(Path(folder).glob("*_dseg.nii.gz"))), 2)
-            self.assertEqual(simulate.main([scans[0], *options]), 0)
+            self.assertEqual(cli.main([scans[0], *options]), 0)
         self.assertEqual(errors.getvalue(), "t1sim: sub-02_T1w.nii.gz: ValueError: no brain\n")
         self.assertEqual(len(said.getvalue().splitlines()), 3)
 
@@ -377,13 +385,13 @@ class TestThePipeline(unittest.TestCase):
                              "sub-07_space-MNI152NLin2009cAsym_res-0p5mm_desc-snr40Rf30T2Biasfield_T1w.nii.gz")
 
     def test_the_bias_type_of_the_command_line(self):
-        self.assertEqual(simulate._bias_type_argument(["2", "0"]), (2.0, 0))
-        self.assertEqual(simulate._bias_type_argument(["3"]), (3.0, 0))
-        self.assertEqual(simulate._bias_type_argument(["2", "scan"]), (2.0, None))
-        self.assertEqual(simulate._bias_type_argument(["A"]), "A")
-        self.assertEqual(simulate._bias_type_argument(["/fields/rf.nii"]), "/fields/rf.nii")
+        self.assertEqual(cli._bias_type_argument(["2", "0"]), (2.0, 0))
+        self.assertEqual(cli._bias_type_argument(["3"]), (3.0, 0))
+        self.assertEqual(cli._bias_type_argument(["2", "scan"]), (2.0, None))
+        self.assertEqual(cli._bias_type_argument(["A"]), "A")
+        self.assertEqual(cli._bias_type_argument(["/fields/rf.nii"]), "/fields/rf.nii")
         with self.assertRaises(SystemExit):
-            simulate._bias_type_argument(["A", "0"])
+            cli._bias_type_argument(["A", "0"])
 
     def test_the_deepmriprep_grid_is_cut_from_the_working_grid_only(self):
         with self.assertRaisesRegex(ValueError, "339 x 411 x 339"):
@@ -402,7 +410,7 @@ class TestThePipeline(unittest.TestCase):
     def test_the_crop_of_the_deepmriprep_grid(self):
         shape = tuple(len(range(*c.indices(n))) for c, n in zip(simulate.DEEPMRIPREP_CROP, (339, 411, 339)))
         self.assertEqual(shape, (336, 384, 336))
-        moved = simulate._crop_affine(np.diag([0.5, 0.5, 0.5, 1.0]), simulate.DEEPMRIPREP_CROP)
+        moved = crop_affine(np.diag([0.5, 0.5, 0.5, 1.0]), simulate.DEEPMRIPREP_CROP)
         np.testing.assert_allclose(moved[:3, 3], [0.5, 7.5, 0.0])
 
 
@@ -548,12 +556,6 @@ class TestAnAnatomyMadeOnTheScan(unittest.TestCase):
         self.assertEqual(back["tags"], "Acq1mm")
         with self.assertRaisesRegex(ValueError, "339 x 411 x 339"):
             simulate.acquire(self.truth, grid="deepmriprep")
-        # without T1Prep's working grid there is no template space to write into
-        alone = dict(self.seg)
-        del alone["template_grid"]
-        truth = simulate.ground_truth("x", seg=alone, clean=False)
-        with self.assertRaisesRegex(ValueError, "template_grid"):
-            simulate.acquire(truth, grid="working")
 
     def test_a_thickness_is_one_of_the_scan(self):
         regions = np.full(self.seg["label"].shape, 100, np.uint8)          # all of it one cortical parcel
@@ -699,9 +701,6 @@ class TestTheGridOfTheScan(unittest.TestCase):
     def test_what_cannot_be_done_on_the_scan_is_refused(self):
         with self.assertRaisesRegex(ValueError, "upsample"):
             simulate.acquire(self.truth, resolution=1.4, upsample=True)
-        without = simulate.ground_truth("x", seg=_seg(), clean=False)
-        with self.assertRaisesRegex(ValueError, "grid='working'"):
-            simulate.acquire(without)
 
 
 class TestTheCleanedGroundTruth(unittest.TestCase):
@@ -715,7 +714,8 @@ class TestTheCleanedGroundTruth(unittest.TestCase):
         self.vessel[tuple(cortex[len(cortex) // 2])] = True
         self.rim = np.zeros(label.shape, bool)
         self.rim[tuple(cortex[len(cortex) // 3])] = True
-        masks = {"vessels": self.vessel, "dura": np.zeros(label.shape, bool), "pve": self.rim}
+        nothing = np.zeros(label.shape, bool)
+        masks = {"vessels": self.vessel, "dura": nothing, "pve": self.rim, "white": nothing}
         for target, value in (("atlas.to_grid", np.full(label.shape, 100, np.uint8)),      # one cortical parcel
                               ("cleanup.detect", masks)):
             patcher = mock.patch(f"t1sim.simulate.{target}", return_value=value if target == "atlas.to_grid" else None,

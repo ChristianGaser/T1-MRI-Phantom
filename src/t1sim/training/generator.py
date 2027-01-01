@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 from scipy import fft as sp_fft
 
-from .. import artefacts
+from .._volume import linear_weights
 from . import contrast as contrasts
 from .bank import Anatomy
 from .contrast import OUTSIDE, VESSELS
@@ -238,7 +238,7 @@ def move(state: State, volumes: np.ndarray) -> tuple:
             lattice = np.concatenate([lattice, space.gain[None]])
             gain = np.empty(shape, dtype=np.float32)
         lattice = lattice.astype(np.float32)
-        weights = [artefacts._linear_weights(m, np.linspace(0, m - 1, n)) for m, n in zip(lattice.shape[1:], shape)]
+        weights = [linear_weights(m, np.linspace(0, m - 1, n)) for m, n in zip(lattice.shape[1:], shape)]
     out = np.empty((volumes.shape[0], *shape), dtype=np.float32)
     x, y, z = (np.arange(n, dtype=np.float32) for n in shape)
     for start in range(0, shape[0], _SLAB):
@@ -316,7 +316,7 @@ def resample_linear(image: np.ndarray, shape) -> np.ndarray:
     out = np.asarray(image, dtype=np.float32)
     for axis, (n, m) in enumerate(zip(image.shape, shape)):
         if n != m:
-            out = apply_along(artefacts._linear_weights(n, (np.arange(m) + 0.5) * n / m - 0.5), out, axis)
+            out = apply_along(linear_weights(n, (np.arange(m) + 0.5) * n / m - 0.5), out, axis)
     return out
 
 

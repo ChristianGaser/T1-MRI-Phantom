@@ -34,7 +34,7 @@ from typing import Callable
 
 import numpy as np
 
-from .. import artefacts
+from .._volume import linear_weights
 from .generator import State, apply_along
 
 BOX_SIZE, BRAIN_SIZE, PATCH = 128, 256, 128
@@ -116,7 +116,7 @@ def resize(volume: np.ndarray, shape) -> np.ndarray:
     """Trilinear resize with the corner voxels on each other."""
     for axis, (n, m) in enumerate(zip(volume.shape, shape)):
         if n != m:
-            volume = apply_along(artefacts._linear_weights(n, np.linspace(0, n - 1, m)), volume, axis)
+            volume = apply_along(linear_weights(n, np.linspace(0, n - 1, m)), volume, axis)
     return volume
 
 

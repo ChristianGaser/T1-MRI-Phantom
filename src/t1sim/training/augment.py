@@ -24,10 +24,8 @@ voxel size is made here (:func:`resolution`), for speed.
 from __future__ import annotations
 
 import inspect
-import json
 import zlib
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -114,11 +112,6 @@ def merge(*configs) -> dict:
         for name, options in (config or {}).items():
             out[name] = None if options is None or options is False else {**(out.get(name) or {}), **options}
     return out
-
-
-def read(path) -> dict:
-    """A configuration from a JSON file."""
-    return json.loads(Path(path).read_text())
 
 
 def _uniform(rng, limits) -> float:
@@ -240,7 +233,7 @@ def deformation(state: State, rng, strength, spacing_mm):
         strength: Standard deviation of the velocity in mm, a range.
         spacing_mm: Distance of the points it is drawn for.
     """
-    from ..anatomy import _exponential
+    from ..anatomy import exponential
 
     sd = _uniform(rng, strength)
     shape, spacing = state.lattice()
@@ -249,7 +242,7 @@ def deformation(state: State, rng, strength, spacing_mm):
         ndimage.zoom(rng.normal(0, sd, tuple(points)), np.array(shape) / points, order=3, mode="nearest",
                      grid_mode=False) for _ in range(3)])
     per_point = spacing[:, None, None, None]
-    state.displace(_exponential((velocity / per_point).astype(np.float32), steps=6) * per_point.astype(np.float32))
+    state.displace(exponential((velocity / per_point).astype(np.float32), steps=6) * per_point.astype(np.float32))
     return {"sd": sd}
 
 

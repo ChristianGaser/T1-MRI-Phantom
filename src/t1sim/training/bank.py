@@ -35,7 +35,7 @@ import numpy as np
 from scipy import ndimage
 
 from .. import __version__, atlas, simulate
-from .._volume import closing, grid_voxel_size
+from .._volume import closing, crop_affine, grid_voxel_size
 from . import openneuro
 from .contrast import OUTSIDE, SCAN_WHITE, STRUCTURES, VESSELS
 
@@ -306,14 +306,14 @@ def from_truth(truth: dict, name: str, about: dict = None) -> dict:
         lesions[crop], np.clip(1 - image_fractions[crop][..., 2], 0, 1), 0)
     seg = {"tissues": _bytes(fractions[crop], brain[crop]), "structures": structures[crop].copy(),
            "scan": as_bytes(truth["corrected"][crop])}
-    seg_affine = simulate._crop_affine(truth["affine"], crop)
+    seg_affine = crop_affine(truth["affine"], crop)
 
     # The grid of the scan.  Image and target are both rendered from what is
     # stored, so the fractions only have to be plausible and not the exact mean
     # over a voxel, which would take a minute more
     ras = nib.as_closest_canonical(truth["scan_image"])
-    whole, acquisition, _ = simulate._onto_scan({**truth, "scan_image": ras}, truth["corrected"], resolution=None,
-                                                contrast=1.0, white=white, bias=None)
+    whole, acquisition, _ = simulate.onto_scan({**truth, "scan_image": ras}, truth["corrected"], resolution=None,
+                                               contrast=1.0, white=white, bias=None)
     voxel = grid_voxel_size(acquisition.affine)
     width = np.maximum(1, np.rint(voxel / grid_voxel_size(truth["affine"]))).astype(int)
 

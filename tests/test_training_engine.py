@@ -269,7 +269,7 @@ class Runs(unittest.TestCase):
             def load(self, state):
                 pass
 
-        patches = train._Patches.__new__(train._Patches)
+        patches = train.Patches.__new__(train.Patches)
         patches.engine, patches.specialise, patches.states, patches.active = Echo(), True, {}, None
         patches.both = lambda x: np.concatenate([x, 0 * x])
         x = np.random.default_rng(0).random((1, 30, 34, 30)).astype(np.float32)
@@ -340,7 +340,7 @@ if __name__ == "__main__":
     samples.generator.shape = {SHAPE!r}
     import t1sim.training.engine as engine
     e = engine.Engine("unet3d", train.networks.new("unet3d", 0, n_ch=2, depth=1), "label", "CPU")
-    made = list(train._batches(samples, 1, 2))
+    made = list(train.batches(samples, 1, 2))
     e.step(*made[0], 1e-3)
     e.predict(made[0][0])
     assert len(made) == 3 and "torch" not in sys.modules, sorted(m for m in sys.modules if m.startswith("torch"))[:3]
@@ -366,7 +366,7 @@ class WithoutTinygrad(unittest.TestCase):
         device, skipped = "none", 0
 
         def __init__(self, arch, weights, *options):
-            self.values = train._fresh(weights)
+            self.values = train.fresh(weights)
 
         def load(self, state):
             self.values = state

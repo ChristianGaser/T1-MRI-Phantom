@@ -32,7 +32,7 @@ train = [
 ]
 
 [project.scripts]
-t1sim = "t1sim.simulate:main"
+t1sim = "t1sim.cli:main"
 t1sim-train = "t1sim.training.cli:main"
 
 [tool.setuptools.packages.find]

@@ -6,7 +6,9 @@ Part of the [documentation of t1sim](../README.md#documentation).
 
 | Path | Contents |
 | --- | --- |
-| `src/t1sim/simulate.py` | The pipeline (`ground_truth`, `acquire`, `write`) and the command line |
+| `src/t1sim/simulate.py` | The pipeline: `ground_truth`, `acquire`, and `simulate` for all of it |
+| `src/t1sim/output.py` | The files of a simulation: `write`, which `simulate` has as well |
+| `src/t1sim/cli.py` | The command line `t1sim` |
 | `src/t1sim/frontend.py` | The front end: a scan becomes a label map and tissue fractions |
 | `src/t1sim/unified.py` | The unified segmentation of cat-surf on the grid of the anatomy, and its setting |
 | `src/t1sim/atlas.py` | Atlases and other maps of the template space on the grid of the anatomy |
@@ -17,8 +19,8 @@ Part of the [documentation of t1sim](../README.md#documentation).
 | `src/t1sim/artefacts.py` | Contrast, bias field, voxel size, noise |
 | `src/t1sim/kspace.py` | Movement artefacts and ringing |
 | `src/t1sim/bids.py` | Names, folders and sidecars of the outputs |
-| `src/t1sim/phantom.py` | The geometric thickness phantom and its evaluation |
-| `src/t1sim/_volume.py` | Smoothing, distances and morphology in mm, shared by the modules |
+| `src/t1sim/phantom/` | The geometric thickness phantom: `build.py` makes it, `evaluate.py` checks it and scores a thickness measure on it |
+| `src/t1sim/_volume.py` | Smoothing, distances, morphology in mm, and matrices of grids, shared by the modules |
 | `src/t1sim/training/` | The training of T1Prep's networks, see [Training the networks](training.md#what-this-adds-to-t1sim) for its modules |
 | `tests/` | Tests of all modules |
 | `docs/` | Documentation of `t1sim`, its figures and the script that makes them |
