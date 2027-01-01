@@ -27,7 +27,8 @@ def _rows(args) -> list:
 
 # -------------------------------------------------------------------- commands
 def _list(args) -> int:
-    rows = openneuro.select(args.tables, _exclusions(args), per_dataset=args.per_dataset, seed=args.seed)
+    rows = openneuro.select(args.candidates, _exclusions(args), atrophied=args.atrophied, per_dataset=args.per_dataset,
+                            seed=args.seed)
     openneuro.write_list(rows, args.out)
     print(f"{args.out}: {len(rows)} scans of {len({r['ds'] for r in rows})} datasets, "
           f"{sum(int(r['bytes']) for r in rows) / 1e9:.1f} GB, {sum(r['split'] == 'val' for r in rows)} held out")
@@ -193,11 +194,12 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument(f"--{name}", type=kind, help=text)
         sub.add_argument("--specialise", action="store_const", const=True, help="patches: 18 networks, one per place")
 
-    sub = command("list", _list, "Draw another training list from the tables of deepmriprep-train.")
-    sub.add_argument("tables", nargs="+", help="openneuro_total.csv, openneuro_kids.csv")
+    sub = command("list", _list, "Draw another training list from the measured candidates.")
+    sub.add_argument("--candidates", nargs="+", metavar="CSV", help="tables of candidates (default: that of t1sim)")
     sub.add_argument("--out", required=True)
     sub.add_argument("--exclude", action="append", metavar="FILE")
-    sub.add_argument("--per-dataset", type=int, default=12)
+    sub.add_argument("--atrophied", type=int, default=openneuro.ATROPHIED, help="scans chosen for their atrophy")
+    sub.add_argument("--per-dataset", type=int, default=16)
     sub.add_argument("--seed", type=int, default=1)
 
     sub = command("overlap", _overlap, "Find what a folder of validation data shares with the training list.")
