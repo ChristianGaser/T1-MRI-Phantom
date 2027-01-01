@@ -79,6 +79,9 @@ def benchmark(task: str, repeats: int = 5, device: str = None, size: int = 0, pr
     shape = (of.input_shape[0], *(size,) * 3) if size else of.input_shape
     x, y = data(shape)
     engine = Engine(of.network["arch"], weights, of.loss, device, half, beam)
+    if beam:
+        report(f"searching for faster kernels ({precision} precision, beam {beam}): several hundred kernels, each in "
+               "many versions.  It can take hours the first time; a TimeoutException is a version that is given up")
     began = time.time()
     for _ in range(2):
         engine.step(x, y, 1e-3)

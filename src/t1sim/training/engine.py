@@ -166,7 +166,7 @@ class Engine:
             default, which is the GPU where there is one.
         half: Train in half precision.
         beam: Width of tinygrad's search for faster kernels; 0 for none.  The
-            search takes minutes and is kept on disk for the next time.
+            search can take hours and is kept on disk for the next time.
     """
 
     def __init__(self, arch: str, weights: dict, loss: str, device: str = None, half: bool = False, beam: int = 0):

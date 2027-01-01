@@ -122,9 +122,14 @@ def _benchmark(args) -> int:
     from .preview import benchmark
 
     precisions = ("half", "single") if args.precision == "both" else (args.precision,)
-    for precision in precisions:
-        for beam in args.beam:
-            benchmark(args.task, args.repeats, args.device, args.size, precision, beam, check=beam == args.beam[0])
+    beams = sorted(set(args.beam))              # the search comes last: it can take longer than everything else
+    try:
+        for beam in beams:
+            for precision in precisions:
+                benchmark(args.task, args.repeats, args.device, args.size, precision, beam, check=beam == beams[0])
+    except KeyboardInterrupt:
+        print("stopped; the kernels that were searched already are kept for the next time")
+        return 130
     return 0
 
 
@@ -225,7 +230,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--device", help="device of tinygrad (default: the GPU)")
     sub.add_argument("--size", type=int, default=0, help="edge of a cube instead of the input of the network")
     sub.add_argument("--precision", choices=("half", "single", "both"), default="half")
-    sub.add_argument("--beam", type=int, nargs="+", default=[0], help="search for faster kernels, e.g. 0 2")
+    sub.add_argument("--beam", type=int, nargs="+", default=[0], help="search for faster kernels, can take hours: 0 2")
 
     sub = command("train", _train, "Train a network, or continue a run.")
     settings(sub)

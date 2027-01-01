@@ -1,7 +1,9 @@
 """The training on tinygrad: its gradients, a run that is stopped, and what is exported."""
 
 import csv
+import contextlib
 import dataclasses
+import io
 import importlib.util
 import json
 import os
@@ -375,6 +377,23 @@ class Settings(unittest.TestCase):
         np.testing.assert_array_equal(two[name][:, :1], one[name])
         self.assertFalse(two[name][:, 1:].any())
         self.assertIs(networks.with_inputs(two, 2), two)
+
+    def test_the_benchmark_searches_last(self):
+        """What is quick comes first, and Ctrl-C ends the search without a traceback."""
+        from t1sim.training import cli, preview
+
+        calls = []
+
+        def benchmark(task, repeats, device, size, precision, beam, check):
+            calls.append((beam, precision, check))
+            if beam:
+                raise KeyboardInterrupt
+
+        with mock.patch.object(preview, "benchmark", benchmark), contextlib.redirect_stdout(io.StringIO()) as said:
+            code = cli.main(["benchmark", "--task", "coarse", "--precision", "both", "--beam", "2", "0"])
+        self.assertEqual(calls, [(0, "half", True), (0, "single", True), (2, "half", False)])
+        self.assertEqual(code, 130)
+        self.assertIn("kept", said.getvalue())
 
     def test_default_workers(self):
         """Two on a small computer and eight on a large one, whatever the processors; four if the memory is not known."""
