@@ -83,6 +83,12 @@ class TrainingList(unittest.TestCase):
         for group in openneuro.RELATED:
             self.assertLessEqual(len({split[ds] for ds in group if ds in split}), 1, group)
 
+    def test_a_strong_field_is_left_out(self):
+        scan = {"edge": "0.8", "cnr": "7", "contrast": "0.3"}
+        for field, expected in (("3.0", True), ("1.5", True), ("", True), ("5.0", False), ("7.0", False)):
+            with self.subTest(field=field):
+                self.assertEqual(openneuro.good({**scan, "field": field}), expected)
+
     def test_a_scan_without_measured_atrophy_has_none(self):
         """NaN has no place in an order: a blank among the measured ones once hid most of the atrophied brains."""
         blank = {"csf_share": "", "ventricles_ml": "", "tiv_ml": "1500"}

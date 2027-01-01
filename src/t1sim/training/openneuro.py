@@ -58,6 +58,9 @@ ATROPHIED = 80
 FINE, COARSEST = 0.9, 1.05
 #: The least ratio of the contrast between GM and WM to the noise, and the least contrast.
 MIN_CNR, MIN_CONTRAST = 5.5, 0.18
+#: The strongest field in tesla.  At 7 T the temporal lobes and the cerebellum
+#: can lose so much signal that white matter is segmented as CSF.
+MAX_FIELD = 3.0
 #: Datasets of one laboratory that may share people under two names.  They are
 #: on the same side of the split.
 RELATED = (("ds000119", "ds000120"), ("ds001486", "ds001894", "ds002886"), ("ds002382", "ds003717", "ds004285"),
@@ -164,9 +167,9 @@ def atrophy_of(row: dict) -> float:
 
 
 def good(row: dict) -> bool:
-    """Whether a measured scan is good enough to be segmented."""
+    """Whether a measured scan is good enough to be segmented.  A field that is not known is no reason against it."""
     return (_number(row["edge"]) <= COARSEST and _number(row["cnr"]) >= MIN_CNR
-            and _number(row["contrast"]) >= MIN_CONTRAST)
+            and _number(row["contrast"]) >= MIN_CONTRAST and not _number(row["field"]) > MAX_FIELD)
 
 
 def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = ATROPHIED, per_dataset: int = 16,
