@@ -9,3 +9,14 @@
 
 # The anatomy of T1Prep's phantom test (evaluation/PHANTOM.md of T1Prep)
 HR075
+
+# Validation data of T1Prep and T1-MRI-Phantom
+ds000113
+ds000228
+ds002366
+ds002620    # the scans of ds002366 under another number
+ds002702
+ds004712
+ds004928
+ds005216
+ds005270
