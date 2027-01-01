@@ -244,6 +244,10 @@ def main(argv=None) -> int:
     except (ValueError, FileNotFoundError, RuntimeError) as error:
         print(f"t1sim-train: {error}", file=sys.stderr)
         return 1
+    except MemoryError as error:
+        print(f"t1sim-train: the memory is not enough: {error}\nA network can be trained on random cubes instead of whole "
+              "volumes: --crop 160 (benchmark: --size 160).  docs/training.md says what every task needs.", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -97,7 +97,18 @@ T1PREP_MODEL_DIR=$PWD/networks T1Prep sub-01_T1w.nii.gz
   {"steps": 60000, "config": {"noise": {"snr": [15, 60]}, "b0": null, "contrast": {"weights": {"scan": 1, "random": 1}}}}
   ```
 
-- **Disk**: 7.2 GB for the scans and about 32 GB for a bank of all 500. **Memory**: a worker needs about 1 to 2 GB, and up to two finished samples per worker wait for the GPU, 344 MB each for the patches. `--workers` sets their number.
+- **Disk**: 7.2 GB for the scans and about 32 GB for a bank of all 500.
+- **Memory**, which a Mac shares between CPU and GPU:
+
+  | Task | GPU, training / with a validation | Per worker | Per waiting sample, up to two per worker |
+  | --- | --- | --- | --- |
+  | `box` | 0.2 / 0.3 GB | 1.3 GB | 0.02 GB |
+  | `brain` | 1.6 / 2.1 GB | 1.3 GB | 0.13 GB |
+  | `coarse` | 7.4 / 9.8 GB | 2.1 GB | 0.10 GB |
+  | `coarse`, `--crop 160` | 2.4 / 4.8 GB | 2.1 GB | 0.03 GB |
+  | `patches`, with the coarse network | 3.6 / 4.0 GB | 2.8 GB | 0.33 GB |
+
+  With the 4 workers of the default the coarse task takes about 17 GB, and up to 27 GB during a validation, which starts workers of its own beside those that wait. If that is too much, use fewer `--workers` first, then `--crop`. The numbers of the GPU are those tinygrad plans, not measured on a Mac; `t1sim-train benchmark` prints what is in use there.
 
 ## Is a deformation of the anatomy useful?
 
@@ -265,7 +276,7 @@ The training runs on tinygrad alone: Metal on Apple silicon, CUDA or AMD elsewhe
 - `t1sim-train benchmark --task coarse` says how long an update takes on the computer at hand, how long 10000 of them take, and whether the GPU computes the gradients of the CPU. Run it before anything else.
 - `BEAM=2 t1sim-train benchmark ...` lets tinygrad search for faster kernels. If that pays, train with it.
 - The log says how long the GPU waits for samples. If it waits, use more `--workers`.
-- `--crop 160` trains the coarse network on random cubes when the memory is not enough for the whole. The networks normalise over what they see, so a network trained on cubes sees other statistics in use; prefer the whole.
+- `--crop 160` trains the coarse network on random cubes when the [memory](#step-by-step) is not enough for the whole; `--size 160` is the same for the benchmark. The networks normalise over what they see, so a network trained on cubes sees other statistics in use; prefer the whole.
 
 ## What was checked, and what was not
 

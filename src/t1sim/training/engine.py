@@ -51,6 +51,20 @@ LOSSES = {"label": label_loss, "brain": brain_loss, "tissues": tissue_loss}
 
 
 # ---------------------------------------------------------------------- engine
+def _operations():
+    """T1Prep's operations on tinygrad, with one that a training needs otherwise."""
+    from t1prep.nn.backends.tinygrad_backend import TinygradBackend
+
+    class Operations(TinygradBackend):
+        def cat(self, a, b):
+            # The next convolution reads this and its gradient reads it again.  Left to itself, tinygrad keeps for the
+            # two what the convolution sees: a copy of the volume for each of the 27 voxels of its kernel, 20.7 GB for
+            # the coarse network
+            return super().cat(a, b).contiguous()
+
+    return Operations()
+
+
 class Engine:
     """Trains one network.
 
@@ -72,10 +86,10 @@ class Engine:
             raise RuntimeError("the training needs tinygrad: pip install 't1sim[train]' (Python 3.11 or newer): "
                                f"{error}") from error
         from t1prep.nn.architectures import get_architecture
-        from t1prep.nn.backends import get_backend
 
-        forward, compute_loss, ops = get_architecture(arch).forward, LOSSES[loss], get_backend("tinygrad")
+        forward, compute_loss, ops = get_architecture(arch).forward, LOSSES[loss], _operations()
         self.device, self.steps = Device.canonicalize(device), 0
+        self._calls = {"step": 0, "predict": 0}
         self.weights = {k: self._tensor(v) for k, v in weights.items()}
         self.m = {k: self._tensor(np.zeros_like(v)) for k, v in weights.items()}
         self.v = {k: self._tensor(np.zeros_like(v)) for k, v in weights.items()}
@@ -104,11 +118,33 @@ class Engine:
         """One update from the batch (N, C, X, Y, Z) *x* and its answers *y*; returns the loss before it."""
         self.steps += 1
         numbers = (lr, 1 / (1 - BETA1 ** self.steps), 1 / (1 - BETA2 ** self.steps))
-        return float(self._step(self._tensor(x), self._tensor(y), *(self._tensor([n]) for n in numbers)).item())
+        loss = float(self._step(self._tensor(x), self._tensor(y), *(self._tensor([n]) for n in numbers)).item())
+        self._tidy("step")
+        return loss
 
     def predict(self, x: np.ndarray) -> np.ndarray:
         """The answers of the network."""
-        return np.array(self._predict(self._tensor(x)).numpy())
+        answer = np.array(self._predict(self._tensor(x)).numpy())
+        self._tidy("predict")
+        return answer
+
+    def _tidy(self, what: str) -> None:
+        """Give back what the first two calls leave: tinygrad runs once, captures the graph, and only then replays it.
+
+        Each of the two has intermediate results of another size, and tinygrad
+        keeps freed memory for a request of the same size, which never comes.
+        """
+        from tinygrad import Device
+
+        self._calls[what] += 1
+        if self._calls[what] <= 2 and hasattr(Device[self.device].allocator, "free_cache"):
+            Device[self.device].allocator.free_cache()
+
+    def memory(self) -> float:
+        """GB in use on the device, by this and all other engines."""
+        from tinygrad.helpers import GlobalCounters
+
+        return GlobalCounters.mem_used_per_device[self.device] / 2 ** 30
 
     def state(self) -> dict:
         """Everything a continued training needs: ``weights/<name>``, ``m/<name>``, ``v/<name>`` and ``steps``."""
