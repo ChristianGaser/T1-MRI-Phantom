@@ -243,12 +243,6 @@ class TestPeriventricular(unittest.TestCase):
         self.assertEqual(int(found.sum()), 0)
 
 
-class TestClean(unittest.TestCase):
-    def test_the_deformation_is_required(self):
-        with self.assertRaisesRegex(ValueError, "deformation"):
-            cleanup.clean({"fractions": None, "label": None})
-
-
 class TestToGrid(unittest.TestCase):
     def setUp(self):
         rng = np.random.default_rng(0)
@@ -300,7 +294,6 @@ class TestTheTemplateFolder(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.folder = Path(self._tmp.name)
         nib.save(nib.Nifti1Image(np.zeros((2, 2, 2), np.uint8), np.eye(4)), self.folder / "Hammers.nii.gz")
-        (self.folder / "Hammers.csv").write_text("ROIid;ROIname;Vgm\n28;FL middle frontal gyrus L;1\n29;other;1\n")
         patch = mock.patch.object(atlas, "template_folder", return_value=self.folder)
         patch.start()
         self.addCleanup(patch.stop)
@@ -310,9 +303,6 @@ class TestTheTemplateFolder(unittest.TestCase):
         self.assertEqual(atlas.find(self.folder / "Hammers.nii.gz"), self.folder / "Hammers.nii.gz")
         with self.assertRaises(FileNotFoundError):
             atlas.find("nothing")
-
-    def test_its_regions_come_from_the_table_next_to_it(self):
-        self.assertEqual(atlas.regions("Hammers"), {28: "FL middle frontal gyrus L", 29: "other"})
 
     def test_the_parcels_of_the_lobes_are_cortical(self):
         for numbers in (atlas.OCCIPITAL, atlas.FRONTAL):

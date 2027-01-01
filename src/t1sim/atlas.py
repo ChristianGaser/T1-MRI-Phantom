@@ -9,14 +9,12 @@ says for every voxel of the working grid where it lies in the templates
 so a map arrives through the same nonlinear deformation the segmentation
 found and not through the affine registration alone.
 
-Atlases are taken from T1Prep's template folder, where every atlas has a
-table of its regions next to it (``<name>.csv``).  The region numbers of the
+Atlases are taken from T1Prep's template folder.  The region numbers of the
 Neuromorphometrics atlas that t1sim relies on are collected here.
 """
 
 from __future__ import annotations
 
-import csv
 import os
 from pathlib import Path
 
@@ -68,16 +66,6 @@ def find(name) -> Path:
         if entry.name.lower() in wanted:
             return entry
     raise FileNotFoundError(f"'{name}' is neither a file nor a map in {folder}")
-
-
-def regions(name) -> dict:
-    """The regions of an atlas: number -> name, from the table next to it."""
-    path = find(name)
-    table = path.with_name(path.name.split(".")[0] + ".csv")
-    if not table.is_file():
-        raise FileNotFoundError(f"no table of regions next to {path}")
-    with table.open(newline="") as handle:
-        return {int(row["ROIid"]): row["ROIname"] for row in csv.DictReader(handle, delimiter=";")}
 
 
 def to_grid(image, iy: np.ndarray, template_mat: np.ndarray, order: int = 0,

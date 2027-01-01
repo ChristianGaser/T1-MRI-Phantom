@@ -217,34 +217,3 @@ def apply(fractions: np.ndarray, label: np.ndarray, to_csf: np.ndarray = None,
 def vessel_atlas_on(seg: dict) -> np.ndarray:
     """The atlas of the vessel detection on the grid of *seg* (a result of ``frontend.segment``)."""
     return atlas.to_grid(VESSEL_ATLAS, seg["iy"], seg["template_mat"], order=1)
-
-
-def clean(seg: dict, vessels: bool = True, dura: float = 4.0, pve: bool = True,
-          fractions: np.ndarray = None, label: np.ndarray = None) -> dict:
-    """Detect and correct in one step.
-
-    Args:
-        seg: Result of ``frontend.segment(..., deformation=True)``.
-        vessels, dura, pve: See :func:`detect`.
-        fractions, label: The ground truth to clean if it is no longer that
-            of *seg*, e.g. after a change of the anatomy.
-
-    Returns:
-        A dict with the cleaned ``fractions`` and ``label``, the ``masks`` of
-        :func:`detect` and ``volumes_ml``, the volume of each mask in ml of
-        the grid of the anatomy.
-    """
-    for key in ("iy", "template_mat"):
-        if key not in seg:
-            raise ValueError("the cleanup needs the deformation: frontend.segment(..., deformation=True)")
-    fractions = seg["fractions"] if fractions is None else fractions
-    label = seg["label"] if label is None else label
-    affine = seg["grid"].affine
-    regions_on_grid = atlas.to_grid("Neuromorphometrics", seg["iy"], seg["template_mat"])
-    masks = detect(label, seg["normalised"], affine, regions_on_grid, vessels, dura, pve,
-                   vessel_atlas=vessel_atlas_on(seg) if vessels else None)
-    new_fractions, new_label = apply(fractions, label, masks["vessels"] | masks["dura"], masks["pve"],
-                                     means=seg["means"], to_wm=masks["white"])
-    voxel_ml = float(np.prod(grid_voxel_size(affine))) / 1000
-    return {"fractions": new_fractions, "label": new_label, "masks": masks,
-            "volumes_ml": {name: float(mask.sum()) * voxel_ml for name, mask in masks.items()}}

@@ -135,28 +135,6 @@ def _number(text) -> float:
         return math.nan
 
 
-def head(path: str, tries: int = 4) -> tuple:
-    """Size in bytes and MD5 of a file of the bucket, or ``(None, None)`` if it is gone.
-
-    The ETag of the bucket is the MD5 of the file unless it was uploaded in
-    parts, which its name then shows; no scan of the list was.
-    """
-    url = BUCKET + urllib.parse.quote(path)
-    for attempt in range(tries):
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=30) as reply:
-                etag = reply.headers["ETag"].strip('"')
-                return int(reply.headers["Content-Length"]), etag if "-" not in etag else ""
-        except urllib.error.HTTPError as error:
-            if error.code in (403, 404):
-                return None, None
-            failure = error
-        except (urllib.error.URLError, OSError) as error:
-            failure = error
-        time.sleep(1 + attempt)
-    raise RuntimeError(f"{url}: {failure}")
-
-
 def atrophy_of(row: dict) -> float:
     """How far the atrophy of a scan has gone: the share of CSF in the brain, and that of the ventricles again.
 
