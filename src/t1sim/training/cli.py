@@ -121,7 +121,10 @@ def _preview(args) -> int:
 def _benchmark(args) -> int:
     from .preview import benchmark
 
-    benchmark(args.task, args.repeats, args.device, args.size)
+    precisions = ("half", "single") if args.precision == "both" else (args.precision,)
+    for precision in precisions:
+        for beam in args.beam:
+            benchmark(args.task, args.repeats, args.device, args.size, precision, beam, check=beam == args.beam[0])
     return 0
 
 
@@ -177,11 +180,11 @@ def _parser() -> argparse.ArgumentParser:
                 ("lr", float, "largest learning rate"), ("init", str, "network file, or folder of them, to start from"),
                 ("coarse", str, "patches: network file of the coarse network"),
                 ("per-volume", int, "patches: patches of one volume"),
-                ("crop", int, "train on random cubes of this edge, for little memory"),
                 ("seed", int, "seed of the run"), ("workers", int, "processes that make samples"),
                 ("validate", int, "steps between validations"), ("save", int, "steps between checkpoints"),
                 ("cases", int, "anatomies per validation group"),
-                ("device", str, "device of tinygrad, e.g. METAL or CPU (default: the GPU)")):
+                ("device", str, "device of tinygrad, e.g. METAL or CPU (default: the GPU)"),
+                ("precision", str, "half or single"), ("beam", int, "width of the search for faster kernels")):
             sub.add_argument(f"--{name}", type=kind, help=text)
         sub.add_argument("--specialise", action="store_const", const=True, help="patches: 18 networks, one per place")
 
@@ -221,6 +224,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--repeats", type=int, default=5)
     sub.add_argument("--device", help="device of tinygrad (default: the GPU)")
     sub.add_argument("--size", type=int, default=0, help="edge of a cube instead of the input of the network")
+    sub.add_argument("--precision", choices=("half", "single", "both"), default="half")
+    sub.add_argument("--beam", type=int, nargs="+", default=[0], help="search for faster kernels, e.g. 0 2")
 
     sub = command("train", _train, "Train a network, or continue a run.")
     settings(sub)
@@ -245,8 +250,8 @@ def main(argv=None) -> int:
         print(f"t1sim-train: {error}", file=sys.stderr)
         return 1
     except MemoryError as error:
-        print(f"t1sim-train: the memory is not enough: {error}\nA network can be trained on random cubes instead of whole "
-              "volumes: --crop 160 (benchmark: --size 160).  docs/training.md says what every task needs.", file=sys.stderr)
+        print(f"t1sim-train: the memory is not enough: {error}\ndocs/training.md says what every task needs; fewer "
+              "--workers and --precision half leave more for the GPU.", file=sys.stderr)
         return 1
 
 

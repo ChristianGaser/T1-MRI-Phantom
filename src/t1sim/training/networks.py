@@ -107,6 +107,16 @@ def new(arch: str, seed: int, **options) -> dict:
     return _MAKERS[arch](np.random.default_rng(seed), **options)
 
 
+def with_inputs(weights: dict, n_in: int) -> dict:
+    """The weights of a ``Unet3d`` for more channels of input: it ignores the new ones at first."""
+    name = "unet.inp.double_conv.0.weight"
+    if name not in weights or weights[name].shape[1] >= n_in:
+        return weights
+    first = weights[name]
+    more = np.zeros((first.shape[0], n_in - first.shape[1], *first.shape[2:]), dtype=first.dtype)
+    return {**weights, name: np.concatenate([first, more], axis=1)}
+
+
 def read(path) -> tuple:
     """Architecture and weights of a network file of T1Prep."""
     from t1prep.nn.network import read_network

@@ -7,6 +7,7 @@ A run is a folder::
     best.safetensors     the state with the lowest error on held-out anatomies
     log.csv              the loss
     validation.csv       the errors on held-out and on training anatomies
+    validation_images/   the images for that, until the run is finished
 
 The samples are made by worker processes on the CPU while the GPU trains, so on
 Apple silicon both have work.
@@ -27,6 +28,7 @@ import json
 import math
 import multiprocessing
 import os
+import shutil
 import signal
 import time
 from collections import deque
@@ -66,7 +68,8 @@ class Settings:
             and falls to a hundredth of it as a cosine.
         config: Augmentations, over those of the task.
         init: Network files of T1Prep to start from: one file, or for
-            ``patches`` also a folder with all 18; None starts anew.
+            ``patches`` also a folder with all 18.  None starts anew, and the
+            patches from the coarse network, which knows the contrasts already.
         coarse: For ``patches``: the network file of the coarse network, whose
             label map is the second input.
         per_volume: For ``patches``: patches of one volume, each an update.
@@ -76,14 +79,14 @@ class Settings:
             for a class per tissue.
         tissues: Tissues besides those of the bank, see
             :class:`t1sim.training.generator.Generator`.
-        crop: Edge in voxels of a random cube the network is trained on
-            instead of the whole input, a multiple of 32, for a computer with
-            little memory; 0: the whole.
         seed: Seed of the run.
         workers: Processes that make samples.
         validate, save: Steps between two validations and two checkpoints.
         cases: Anatomies per validation group.
         device: Device of tinygrad; None for its default, the GPU.
+        precision: ``"half"`` or ``"single"`` for the volumes inside the network
+            while it is trained (:class:`t1sim.training.engine.Engine`).
+        beam: Width of tinygrad's search for faster kernels; 0 for none.
     """
 
     task: str
@@ -98,13 +101,14 @@ class Settings:
     specialise: bool = False
     output: str = "label"
     tissues: dict = field(default_factory=dict)
-    crop: int = 0
     seed: int = 1
     workers: int = 4
     validate: int = 2000
     save: int = 250
     cases: int = 6
     device: str = None
+    precision: str = "half"
+    beam: int = 0
 
     def __post_init__(self):
         if self.steps == 0 and self.task in tasks.TASKS:
@@ -116,13 +120,13 @@ class Settings:
             raise ValueError(f"the tasks are {', '.join(tasks.TASKS)}, not {self.task!r}")
         if self.steps < 1 or self.batch < 1 or self.per_volume < 1:
             raise ValueError("steps, batch and per_volume are at least 1")
-        if self.crop % 32:
-            raise ValueError("the networks halve their input up to five times: crop has to be a multiple of 32")
         if self.task == "patches":
             if not self.coarse:
                 raise ValueError("the patch networks see the label map of the coarse network: coarse names its file")
-            if self.crop or self.batch != 1:
-                raise ValueError("crop and batch are not for the patches, which are cut already")
+            if self.batch != 1:
+                raise ValueError("batch is not for the patches, of which every volume gives several")
+        if self.precision not in ("half", "single"):
+            raise ValueError("precision is 'half' or 'single'")
         if self.output not in ("label", "tissues"):
             raise ValueError("output is 'label' or 'tissues'")
         if self.output == "tissues" and self.task != "coarse":
@@ -186,12 +190,6 @@ class Samples:
                 failure = error
         else:
             raise RuntimeError(f"no sample from {path} with the seed {seed}: {failure}") from failure
-        if self.settings.crop:
-            rng = np.random.default_rng([*seed, 2])
-            edge = self.settings.crop
-            start = [int(rng.integers(max(n - edge, 0) + 1)) for n in x.shape[1:]]
-            part = (slice(None), *(slice(s, s + edge) for s in start))
-            x, y = x[part], y[part]
         return np.ascontiguousarray(x, dtype=np.float32), np.ascontiguousarray(y, dtype=np.float32)
 
 
@@ -199,9 +197,8 @@ class Cases:
     """The images of a validation: every anatomy in every contrast, without the variety of the training."""
 
     def __init__(self, settings: Settings, files: list, contrasts=VALIDATION_CONTRASTS, seed: int = 0):
-        # the whole input, also of a network that is trained on a part of it
-        whole = Settings(**{**asdict(settings), "crop": 0})
-        self.samples = {c: Samples(whole, files, {**VALIDATION, "contrast": {"weights": {c: 1.0}}}) for c in contrasts}
+        self.samples = {c: Samples(settings, files, {**VALIDATION, "contrast": {"weights": {c: 1.0}}})
+                        for c in contrasts}
         self.cases = [(str(path), contrast, [seed, i]) for i, path in enumerate(files) for contrast in contrasts]
 
     def __len__(self) -> int:
@@ -210,6 +207,33 @@ class Cases:
     def __getitem__(self, i: int) -> tuple:
         path, contrast, seed = self.cases[i]
         return self.samples[contrast].make(path, seed)
+
+
+class Stored:
+    """A dataset that keeps its samples in a folder, in 16 bits: each is made once."""
+
+    def __init__(self, samples, folder):
+        self.samples, self.folder = samples, Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def _file(self, i: int) -> Path:
+        return self.folder / f"{i}.npz"
+
+    @property
+    def complete(self) -> bool:
+        return all(self._file(i).is_file() for i in range(len(self)))
+
+    def __getitem__(self, i: int) -> tuple:
+        if not self._file(i).is_file():
+            x, y = (part.astype(np.float16) for part in self.samples[i])
+            partial = self.folder / f"{i}.part.npz"
+            np.savez(partial, x=x, y=y)
+            os.replace(partial, self._file(i))
+        with np.load(self._file(i)) as data:
+            return data["x"].astype(np.float32), data["y"].astype(np.float32)
 
 
 #: What a worker makes its samples from.
@@ -324,7 +348,7 @@ class _Patches:
         return self.states
 
 
-def evaluate(settings: Settings, answer, files: list, contrasts=VALIDATION_CONTRASTS, seed: int = 0) -> list:
+def evaluate(settings: Settings, answer, files: list, contrasts=VALIDATION_CONTRASTS, seed: int = 0, keep=None) -> list:
     """The errors on some anatomies, each in every contrast.
 
     Args:
@@ -333,13 +357,16 @@ def evaluate(settings: Settings, answer, files: list, contrasts=VALIDATION_CONTR
         files: The anatomies.
         contrasts: Families of :mod:`t1sim.training.contrast`.
         seed: Seed of the images; the same for every group and every check.
+        keep: A folder to keep the images in, for the next check.
 
     Returns:
         One dict per image: ``name``, ``contrast`` and the :func:`errors`.
     """
     rows, cases = [], Cases(settings, files, contrasts, seed)
     kind = "tissues" if settings.output == "tissues" else tasks.TASKS[settings.task].loss
-    for (path, contrast, _), (x, y) in zip(cases.cases, _batches(cases, 1, min(settings.workers, len(cases)))):
+    source = cases if keep is None else Stored(cases, keep)
+    workers = 0 if keep is not None and source.complete else min(settings.workers, len(cases))
+    for (path, contrast, _), (x, y) in zip(cases.cases, _batches(source, 1, workers)):
         meta = bank.read_meta(path)
         rows.append({"name": meta["name"], "contrast": contrast,
                      **errors(kind, answer(x[0]), y[0], cases.samples[contrast].generator.names(meta))})
@@ -414,15 +441,16 @@ def _append(path: Path, row: dict) -> None:
 
 def _start_weights(settings: Settings, options: dict) -> dict:
     """Weights by network number at the start of a run: new ones, or those of ``init``."""
-    if not settings.init:
+    init = settings.init or settings.coarse
+    if not init:
         return {0: networks.new(seed=settings.seed, **options)}
-    path, wanted = Path(settings.init), networks.new(seed=0, **options)
+    path, wanted = Path(init), networks.new(seed=0, **options)
     files = {0: path}
     if path.is_dir():
         files = {i: path / f"{name}.safetensors" for i, name in enumerate(tasks.TASKS[settings.task].networks)}
     out = {}
     for i, file in files.items():
-        _, weights = networks.read(file)
+        weights = networks.with_inputs(networks.read(file)[1], options.get("n_in", 1))
         if {k: v.shape for k, v in weights.items()} != {k: v.shape for k, v in wanted.items()}:
             raise ValueError(f"{file} does not hold a network for the task {settings.task}")
         out[i] = weights
@@ -452,8 +480,8 @@ def run(settings: Settings, folder, report=print) -> dict:
 
     Args:
         settings: The settings.  For a run that is continued they have to be
-            the same, but for ``workers``, ``validate``, ``save``, ``cases``
-            and ``device``.
+            the same, but for ``workers``, ``validate``, ``save``, ``cases``,
+            ``device``, ``precision`` and ``beam``.
         folder: The folder of the run.
         report: Called with every line of the progress.
 
@@ -469,7 +497,7 @@ def run(settings: Settings, folder, report=print) -> dict:
         raise ValueError(f"no anatomies to train on in {settings.bank}: t1sim-train bank makes them")
     header = {"settings": json.loads(json.dumps(asdict(settings))), "anatomies": fingerprint(train),
               "scans": {split: sorted({bank.scan_of(meta) for _, meta in found}) for split, found in groups.items()}}
-    free = {"workers", "validate", "save", "cases", "device"}
+    free = {"workers", "validate", "save", "cases", "device", "precision", "beam"}
 
     first, best, last = 0, math.inf, folder / "last.safetensors"
     if last.exists():
@@ -490,7 +518,7 @@ def run(settings: Settings, folder, report=print) -> dict:
 
     _, _, options, loss = setup(settings, bank.read_meta(train[0]))
     weights = {k[len("weights/"):]: v for k, v in states[min(states)].items() if k.startswith("weights/")}
-    engine = Engine(options["arch"], weights, loss, settings.device)
+    engine = Engine(options["arch"], weights, loss, settings.device, settings.precision == "half", settings.beam)
     patches = None
     if settings.task == "patches":
         patches = _Patches(settings, engine)
@@ -502,6 +530,8 @@ def run(settings: Settings, folder, report=print) -> dict:
     report(f"{settings.task}: {len(train)} anatomies, {len(held_out)} held out, {settings.steps - first} steps, "
            f"tinygrad on {engine.device}, {sum(w.size for w in weights.values())} parameters")
 
+    images = folder / "validation_images"
+
     def checkpoint(path, step):
         now = patches.all_states() if patches else {0: engine.state()}
         _save_state(path, now, {**header, "next": step, "best": None if math.isinf(best) else best})
@@ -509,7 +539,8 @@ def run(settings: Settings, folder, report=print) -> dict:
     def check(step):
         answer = answer_with(settings, engine, patches)
         groups = {"train": spread(train, settings.cases), "val": spread(held_out, settings.cases)}
-        found = {name: summary(evaluate(settings, answer, files)) for name, files in groups.items() if files}
+        found = {name: summary(evaluate(settings, answer, files, keep=images / f"{name}_{len(files)}"))
+                 for name, files in groups.items() if files}
         for name, values in found.items():
             rounded = {key: round(value, 5) for key, value in values.items()}
             _append(folder / "validation.csv", {"step": step, "group": name, **rounded})
@@ -534,11 +565,14 @@ def run(settings: Settings, folder, report=print) -> dict:
             for number in rng.choice(len(tasks.PATCHES), min(settings.per_volume, len(tasks.PATCHES)), replace=False):
                 patches.switch(int(number))
                 losses.append(engine.step(tasks.cut_patch(both, number)[None], tasks.cut_patch(y[0], number)[None], lr))
-        if not math.isfinite(losses[-1]):
-            raise RuntimeError(f"the loss is {losses[-1]} at step {step}; the last checkpoint is {last}")
+        # half precision may lose an update now and then; a training that diverges loses them all
+        if engine.skipped > 10 + 0.01 * (step - first):
+            raise RuntimeError(f"{engine.skipped} updates without finite gradients until step {step}; the last "
+                               f"checkpoint is {last}.  Try --precision single or a lower --lr")
         done = step + 1
         if done % settings.save == 0 or done == settings.steps:
             checkpoint(last, done)
+            losses = [value for value in losses if math.isfinite(value)] or [math.nan]
             _append(folder / "log.csv", {"step": done, "loss": round(float(np.mean(losses)), 6), "lr": f"{lr:.3g}",
                                          "seconds": round((time.time() - began) / (done - first), 3),
                                          "waited": round(waited / (done - first), 3)})
@@ -553,4 +587,5 @@ def run(settings: Settings, folder, report=print) -> dict:
                 best = error
                 checkpoint(folder / "best.safetensors", done)
         mark = time.time()
+    shutil.rmtree(images, ignore_errors=True)
     return found

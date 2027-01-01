@@ -103,12 +103,11 @@ T1PREP_MODEL_DIR=$PWD/networks T1Prep sub-01_T1w.nii.gz
   | Task | GPU, training / with a validation | Per worker | Per waiting sample, up to two per worker |
   | --- | --- | --- | --- |
   | `box` | 0.2 / 0.3 GB | 1.3 GB | 0.02 GB |
-  | `brain` | 1.6 / 2.1 GB | 1.3 GB | 0.13 GB |
-  | `coarse` | 7.4 / 9.8 GB | 2.1 GB | 0.10 GB |
-  | `coarse`, `--crop 160` | 2.4 / 4.8 GB | 2.1 GB | 0.03 GB |
-  | `patches`, with the coarse network | 3.6 / 4.0 GB | 2.8 GB | 0.33 GB |
+  | `brain` | 1.3 / 1.8 GB | 1.3 GB | 0.13 GB |
+  | `coarse` | 5.2 / 7.6 GB | 2.1 GB | 0.10 GB |
+  | `patches`, with the coarse network | 3.3 / 3.7 GB | 2.8 GB | 0.33 GB |
 
-  With the 4 workers of the default the coarse task takes about 17 GB, and up to 27 GB during a validation, which starts workers of its own beside those that wait. If that is too much, use fewer `--workers` first, then `--crop`. The numbers of the GPU are those tinygrad plans, not measured on a Mac; `t1sim-train benchmark` prints what is in use there.
+  The numbers of the GPU are those tinygrad plans, for half precision; for the first version of the coarse network they were 7.4 GB, and a Mac used 7.3 GB. `--precision single` needs 9.5 / 11.9 GB for `coarse`. If the memory is not enough, use fewer `--workers`. The first validation makes its images with workers of its own; they are kept in the folder of the run until it is finished, 3.6 GB for `coarse` and 12 GB for `patches`.
 
 ## Is a deformation of the anatomy useful?
 
@@ -273,10 +272,11 @@ def lesions(state: State, rng, ...):
 
 The training runs on tinygrad alone: Metal on Apple silicon, CUDA or AMD elsewhere. T1Prep found that torch computes wrong results on Apple GPUs, silently, while another program uses the GPU, and that tinygrad's Metal kernels stayed exact under the same load. A training runs for days on a computer that somebody uses. torch is still a requirement of T1Prep and of the movement and the deformation in `t1sim`, which run in the workers on the CPU; the process that trains never loads it.
 
-- `t1sim-train benchmark --task coarse` says how long an update takes on the computer at hand, how long 10000 of them take, and whether the GPU computes the gradients of the CPU. Run it before anything else.
-- `BEAM=2 t1sim-train benchmark ...` lets tinygrad search for faster kernels. If that pays, train with it.
-- The log says how long the GPU waits for samples. If it waits, use more `--workers`.
-- `--crop 160` trains the coarse network on random cubes when the [memory](#step-by-step) is not enough for the whole; `--size 160` is the same for the benchmark. The networks normalise over what they see, so a network trained on cubes sees other statistics in use; prefer the whole.
+- **Measure first.** `t1sim-train benchmark --task coarse --precision both --beam 0 2` times an update in every combination on the computer at hand, and compares the GPU with the CPU. `--beam 2` lets tinygrad search for faster kernels; the search takes minutes the first time and is kept on disk. Train with the fastest.
+- **Half precision** is the default. The volumes inside the network are kept in 16 bits; the weights, their gradients, the norms and the loss in 32. On the CPU the gradients correlate with those in single precision by 0.99999. Validations and the exported networks are in single precision.
+- **Derivatives.** tinygrad differentiates a 3 x 3 x 3 convolution and an instance norm correctly but at twice the cost: `engine.py` gives it their derivatives. An update of the coarse network takes 2630 billion operations instead of 4250, close to the 2400 of the convolutions alone, and loads 1.3 TB from memory instead of 3.7.
+- **The log** says how long the GPU waits for samples. If it waits, use more `--workers`.
+- **No training on parts of the volume.** U-Nets are often trained on cubes, which are cheap. These networks normalise over the whole volume they see, and a cube has other statistics than a brain with the background around it: networks trained on cubes had an error of 0.7 to 1.3 on whole volumes where one trained on whole volumes had 0.33 for the same number of computed voxels, and still 0.61 after a last fifth on whole volumes (small networks, 3 mm voxels).
 
 ## What was checked, and what was not
 

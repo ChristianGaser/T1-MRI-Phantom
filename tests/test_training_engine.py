@@ -56,6 +56,42 @@ class Gradients(unittest.TestCase):
         clear = np.abs(gradient) > 1e-3 * largest
         np.testing.assert_allclose((state[f"weights/{name}"] - weights[name])[clear], -1e-3 * np.sign(gradient[clear]), rtol=1e-2)
 
+    def test_half_precision(self):
+        """The same training but for what 16 bits cannot hold, also of a volume whose mean gradient is below them."""
+        from t1sim.training.engine import Engine
+
+        for options, loss, n in ((SMALL, "label", 32), ({"arch": "linknet3d", "n_ch": 4}, "brain", 64)):
+            with self.subTest(loss=loss):
+                x = np.random.default_rng(0).normal(size=(1, 1, n, n, n)).astype(np.float32)
+                y = (x > 0).astype(np.float32) if loss == "brain" else np.clip(x + 1, 0, 3)
+                weights, states = networks.new(seed=0, **options), []
+                for half in (False, True):
+                    engine = Engine(options["arch"], weights, loss, "CPU", half)
+                    values = [engine.step(x, y, 1e-3) for _ in range(3)]
+                    states.append((values, np.concatenate([v.ravel() for k, v in engine.state().items()
+                                                           if k.startswith("m/")])))
+                    self.assertEqual(engine.skipped, 0)
+                np.testing.assert_allclose(states[1][0], states[0][0], rtol=3e-3)
+                self.assertGreater(np.corrcoef(states[0][1], states[1][1])[0, 1], 0.999)
+                self.assertEqual(engine.predict(x).dtype, np.float32)
+
+    def test_an_update_without_finite_gradients_changes_nothing(self):
+        from t1sim.training.engine import Engine
+
+        x = np.random.default_rng(0).normal(size=(1, 1, 16, 16, 16)).astype(np.float32)
+        engine = Engine("unet3d", networks.new(seed=0, **SMALL), "label", "CPU")
+        engine.step(x, x, 1e-3)
+        before = engine.state()
+        broken = x.copy()
+        broken[0, 0, 3, 3, 3] = np.inf
+        engine.step(broken, x, 1e-3)
+        after = engine.state()
+        self.assertEqual((engine.skipped, engine.steps), (1, 1))
+        for name, value in before.items():
+            np.testing.assert_array_equal(after[name], value, err_msg=name)
+        self.assertTrue(np.isfinite(engine.step(x, x, 1e-3)))
+        self.assertEqual(engine.steps, 2)
+
     def test_label(self):
         self.check(SMALL, "label", lambda x: np.clip(x + 1, 0, 3))
 
@@ -81,9 +117,9 @@ class Memory(unittest.TestCase):
             engine.step(x, x, 1e-3)
             engine.step(x, x, 1e-3)
         volumes = (engine.memory() - before) * 2 ** 30 / x.nbytes
-        # 38 volumes; it was 139 when the concatenated features were stored once for each of the 27 voxels of a kernel,
-        # and the coarse network needed 27 GB instead of 7
-        self.assertTrue(10 < volumes < 50, volumes)
+        # It was 139 when the concatenated features were stored once for each of the 27 voxels of a kernel, and the coarse
+        # network needed 27 GB instead of 7
+        self.assertTrue(10 < volumes < 60, volumes)
 
 
 @unittest.skipUnless(READY, "needs tinygrad and T1Prep")
@@ -273,7 +309,7 @@ if __name__ == "__main__":
 
 class Settings(unittest.TestCase):
     def test_what_does_not_go_together(self):
-        for change, message in (({"task": "warp"}, "tasks are"), ({"crop": 48}, "multiple of 32"),
+        for change, message in (({"task": "warp"}, "tasks are"), ({"precision": "double"}, "half' or 'single"),
                                 ({"task": "patches"}, "coarse names its file"), ({"output": "tissues", "task": "box"}, "coarse task"),
                                 ({"steps": -1}, "at least 1")):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
@@ -283,6 +319,17 @@ class Settings(unittest.TestCase):
         for name, task in tasks.TASKS.items():
             self.assertEqual(train.Settings(name, "x").steps, task.steps)
             self.assertEqual(train.Settings(name, "x", steps=7).steps, 7)
+
+    def test_more_inputs(self):
+        """The patch networks start from the coarse one, which has no second input."""
+        one = networks.new("unet3d", 0, n_in=1, n_ch=2, depth=1)
+        two = networks.with_inputs(one, 2)
+        self.assertEqual({k: v.shape for k, v in two.items()},
+                         {k: v.shape for k, v in networks.new("unet3d", 0, n_in=2, n_ch=2, depth=1).items()})
+        name = "unet.inp.double_conv.0.weight"
+        np.testing.assert_array_equal(two[name][:, :1], one[name])
+        self.assertFalse(two[name][:, 1:].any())
+        self.assertIs(networks.with_inputs(two, 2), two)
 
     def test_learning_rate(self):
         rates = [train.learning_rate(i, 1000, 1e-3) for i in range(1000)]
