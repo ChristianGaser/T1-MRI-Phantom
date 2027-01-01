@@ -34,7 +34,7 @@ class Contrasts(unittest.TestCase):
                 self.assertTrue(all(b - a >= family.gap for a, b in zip(values, values[1:])), (name, means))
                 if family.ranges is not None:
                     self.assertTrue(all(abs(means[a] - means[b]) >= family.gap for a, b in family.apart))
-                    self.assertTrue(all(low <= means[t] <= high for t, (low, high) in family.ranges.items()))
+                    self.assertTrue(all(family.ranges[t][0] <= v <= family.ranges[t][1] for t, v in means.items()))
 
     def test_the_scan_is_rendered_again(self):
         toy = anatomy()
@@ -253,6 +253,23 @@ class Extending(unittest.TestCase):
         np.testing.assert_array_equal(classes(toy, 2).target[3] > 0, lesion)             # or a class of its own
         self.assertEqual(generator.Generator(plain(), target="tissues", tissues=tissues)(toy, 2).target.shape[0], 4)
         np.testing.assert_array_equal(toy.tissues, before)                               # the bank is not changed
+
+    def test_the_hyperintensities_of_a_bank(self):
+        """They need no settings, and are white matter in a target of three classes."""
+        toy = anatomy()
+        share = np.zeros(toy.shape)
+        share[tuple(np.argwhere(toy.tissues[2] == 255)[100:140].T)] = 1
+        old = toy.with_tissue("WMH", 3.0, share)
+        old.meta["means"] = {**old.meta["means"], "WMH": old.meta["means"]["GM"]}
+        for family in contrast.FAMILIES:
+            with self.subTest(family=family):
+                state = generator.Generator(plain(family))(old, 5)
+                np.testing.assert_allclose(state.target[0][share > 0], 3, atol=1e-5)
+        classes = generator.Generator(plain(), target="tissues")
+        self.assertEqual(classes.names(old.meta), ["CSF", "GM", "WM"])
+        np.testing.assert_allclose(classes(old, 5).target, classes(toy, 5).target, atol=1e-5)
+        dark = generator.Generator(plain("scan"))(old, 5).image[share > 0]
+        self.assertLess(dark.max(), generator.Generator(plain("scan"))(toy, 5).image[share > 0].min())
 
     def test_defaults_are_checked(self):
         with self.assertRaises(TypeError):

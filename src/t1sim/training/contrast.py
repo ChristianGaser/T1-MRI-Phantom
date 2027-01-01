@@ -85,15 +85,20 @@ class Family:
 
 
 #: The families a contrast is drawn from.  The ranges are wide on purpose and
-#: do not describe a sequence: they are to contain what scanners give.
+#: do not describe a sequence: they are to contain what scanners give.  WMH are
+#: the white matter hyperintensities the bank finds (:mod:`t1sim.lesions`).
 FAMILIES = {
     "scan": Family(None, structure_sd=0.01, scan_head=1.0),
-    "t1w": Family({"CSF": (0.05, 0.55), "GM": (0.5, 0.92), "WM": (1.0, 1.0)}, ("CSF", "GM", "WM"),
-                  structure_sd=0.02, scan_head=0.7),
-    "t2w": Family({"CSF": (0.75, 1.0), "GM": (0.3, 0.75), "WM": (0.1, 0.6)}, ("WM", "GM", "CSF")),
-    "flair": Family({"CSF": (0.0, 0.3), "GM": (0.6, 1.0), "WM": (0.35, 0.9)}, ("CSF", "WM", "GM")),
-    "pd": Family({"CSF": (0.5, 1.0), "GM": (0.7, 1.0), "WM": (0.4, 0.9)}, apart=(("GM", "WM"),)),
-    "random": Family({"CSF": (0.0, 1.0), "GM": (0.0, 1.0), "WM": (0.0, 1.0)}, structure_sd=0.1),
+    "t1w": Family({"CSF": (0.05, 0.55), "GM": (0.5, 0.92), "WM": (1.0, 1.0), "WMH": (0.5, 0.88)},
+                  ("CSF", "GM", "WM"), structure_sd=0.02, scan_head=0.7),
+    "t2w": Family({"CSF": (0.75, 1.0), "GM": (0.3, 0.75), "WM": (0.1, 0.6), "WMH": (0.5, 1.0)},
+                  ("WM", "GM", "CSF")),
+    "flair": Family({"CSF": (0.0, 0.3), "GM": (0.6, 1.0), "WM": (0.35, 0.9), "WMH": (0.9, 1.3)},
+                    ("CSF", "WM", "GM")),
+    "pd": Family({"CSF": (0.5, 1.0), "GM": (0.7, 1.0), "WM": (0.4, 0.9), "WMH": (0.7, 1.1)},
+                 apart=(("GM", "WM"),)),
+    "random": Family({"CSF": (0.0, 1.0), "GM": (0.0, 1.0), "WM": (0.0, 1.0), "WMH": (0.0, 1.0)},
+                     structure_sd=0.1),
 }
 
 
