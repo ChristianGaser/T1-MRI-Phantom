@@ -572,7 +572,7 @@ def run(settings: Settings, folder, report=print) -> dict:
     def check(step):
         answer = answer_with(settings, engine, patches)
         groups = {"train": spread(train, settings.cases), "val": spread(held_out, settings.cases)}
-         found = {name: summary(evaluate(settings, answer, files, keep=images / f"{name}_{fingerprint(files)}"))        
+        found = {name: summary(evaluate(settings, answer, files, keep=images / f"{name}_{fingerprint(files)}"))
                  for name, files in groups.items() if files}
         for name, values in found.items():
             rounded = {key: round(value, 5) for key, value in values.items()}
