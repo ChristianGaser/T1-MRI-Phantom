@@ -6,4 +6,5 @@
 *seg8.mat
 .refact
 __pycache__/
+data
 *.egg-info/
