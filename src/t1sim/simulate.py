@@ -812,7 +812,7 @@ def write(truth: dict, acquired: dict, out_dir=None, derivatives: bool = True,
         code = bids.TEMPLATE_CODE
     anat = truth["tags"]
     lesions = truth["settings"].get("Lesions")              # with "label" the image is that of a simulation without it
-    image_desc = acquired["tags"] + anat + (_LESION_TAGS["fill"] if lesions == "fill" else "") or "simu"
+    image_desc = acquired["tags"] + anat + _LESION_TAGS.get(lesions, "") or "simu"    
     truth_desc = anat + _LESION_TAGS.get(lesions, "") + ("Clean" if truth["cleaned"] else "")
     truth_base = base + (f"_desc-{truth_desc}" if truth_desc else "")
     settings = {**truth["settings"], "Grid": acquired["parameters"]["Grid"],

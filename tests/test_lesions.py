@@ -24,7 +24,13 @@ def brain():
     label[nucleus], regions[nucleus] = 2.2, 57
     return label.astype(np.float32), regions, (x, y, z), radius
 
-
+try:
+    import cat_surf  # noqa: F401
+     HAVE_CAT_SURF = True
+except ImportError:
+    HAVE_CAT_SURF = False
+@unittest.skipUnless(HAVE_CAT_SURF, "cat_surf is needed for lesion detection")
+ 
 class Detection(unittest.TestCase):
     def setUp(self):
         self.label, self.regions, self.at, self.radius = brain()

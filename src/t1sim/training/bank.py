@@ -300,6 +300,8 @@ def from_truth(truth: dict, name: str, about: dict = None) -> dict:
     crop = simulate.DEEPMRIPREP_CROP
     # the hyperintensities are a tissue of their own, as dark as the scan has them and white matter by their label
     lesions = truth.get("lesions") if truth.get("settings", {}).get("Lesions") == "label" else None
+     if lesions is not None and truth.get("settings", {}).get("Atrophy"):
+         raise ValueError("the training bank requires lesions='fill' or 'keep' with atrophy")
     lesions = None if lesions is None or not lesions[crop].any() else np.where(
         lesions[crop], np.clip(1 - image_fractions[crop][..., 2], 0, 1), 0)
     seg = {"tissues": _bytes(fractions[crop], brain[crop]), "structures": structures[crop].copy(),
