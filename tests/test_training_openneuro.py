@@ -124,6 +124,19 @@ class TrainingList(unittest.TestCase):
         sexes = collections.Counter(r["sex"] for r in rows)
         self.assertLess(abs(sexes["f"] - sexes["m"]), 0.4 * len(rows))
 
+    def test_a_scan_less_changes_little(self):
+        """What is taken out is replaced, and the rest of the list stays."""
+        table = [{**row(f"ds00{d:04d}", f"sub-{i:02d}"), "md5": f"{d}-{i}", "age": 20 + 5 * (i % 10), "sex": "fm"[i % 2],
+                  "edge": 0.8, "tiv_ml": 1400, "csf_share": 0.15, "ventricles_ml": 20, "contrast": 0.3, "cnr": 9}
+                 for d in range(8) for i in range(12)]
+        quotas = {20: 12, 30: 12, 45: 12}
+        before = self.select(table, [], quotas, atrophied=0)
+        gone = f"{before[0]['ds']}/{before[0]['subject']}"
+        after = self.select(table, [gone], quotas, atrophied=0)
+        kept = {r["t1"] for r in before} & {r["t1"] for r in after}
+        self.assertEqual(len(after), len(before))
+        self.assertGreaterEqual(len(kept), len(before) - 4)
+
     def test_fine_voxels_come_first(self):
         table = [{**row(f"ds00{d:04d}", f"sub-{i:02d}"), "md5": f"{d}-{i}", "age": 30, "sex": "f", "edge": 0.8 if d == 4 else 1.0,
                   "tiv_ml": 1400, "csf_share": 0.15, "ventricles_ml": 20, "contrast": 0.3, "cnr": 9}

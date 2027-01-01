@@ -46,7 +46,7 @@ EXCLUSIONS = Path(__file__).with_name("exclude.txt")
 BUCKET = "https://s3.amazonaws.com/openneuro.org/"
 
 COLUMNS = ("filename", "ds", "subject", "t1", "age", "sex", "diagnosis", "edge", "volume", "field", "vendor", "tiv_ml",
-           "csf_share", "ventricles_ml", "noise", "contrast", "cnr", "bytes", "md5", "split")
+           "csf_share", "ventricles_ml", "atrophy_by", "noise", "contrast", "cnr", "bytes", "md5", "split")
 
 #: Scans per age group of the list (lower limit in years -> number).  OpenNeuro
 #: holds mostly people in their twenties; the shape of the brain differs more
@@ -159,8 +159,8 @@ def head(path: str, tries: int = 4) -> tuple:
 def atrophy_of(row: dict) -> float:
     """How far the atrophy of a scan has gone: the share of CSF in the brain, and that of the ventricles again.
 
-    0 for a scan whose tissues were not measured: the candidates leave them
-    blank where a first look found no atrophy.
+    0 for a scan without these columns: the candidates leave them blank for
+    people below 45 unless a first look found atrophy.
     """
     atrophy = _number(row["csf_share"]) + _number(row["ventricles_ml"]) / _number(row["tiv_ml"])
     return 0.0 if math.isnan(atrophy) else atrophy
@@ -190,7 +190,8 @@ def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = 
         per_dataset: Most scans of one dataset.
         held_out: Share of the scans whose datasets are held out for the
             validation during the training.
-        seed: Seed of the draw.
+        seed: Seed of the draw.  With the same seed a list changes only as far
+            as the candidates do.
 
     Returns:
         The rows of the list, sorted by path.
@@ -203,10 +204,13 @@ def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = 
             for row in csv.DictReader(handle):
                 if _number(row["age"]) >= min(quotas) and good(row) and not excluded_by(row["t1"], exclude):
                     pool.setdefault((row["ds"], row["subject"]), row)
-    rng = random.Random(seed)
+
+    def lot(*names):
+        """A random number of its own for everything that is drawn: a scan less leaves the draw of the others as it is."""
+        return hashlib.md5("/".join(map(str, (seed, *names))).encode()).digest()
+
     limits = sorted(quotas, reverse=True)
-    rows = sorted(pool.values(), key=lambda row: row["t1"])
-    rng.shuffle(rows)
+    rows = sorted(pool.values(), key=lambda row: lot(row["t1"]))
     chosen, taken, left = [], Counter(), dict(quotas)
 
     def group(row):
@@ -230,15 +234,17 @@ def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = 
             for row in rows:
                 if group(row) == low and (_number(row["edge"]) < FINE) == fine:
                     waiting[row["ds"]].append(row)
+            turn = 0
             while left[low] > 0 and any(waiting.values()):
-                for ds in rng.sample(sorted(waiting), len(waiting)):
+                turn += 1
+                for ds in sorted(waiting, key=lambda ds: lot(low, turn, ds)):
                     # the sex the group has fewer of
                     sexes = Counter(row["sex"] for row in chosen if group(row) == low)
                     waiting[ds].sort(key=lambda row: sexes[row["sex"]] if row["sex"] in ("f", "m") else math.inf)
                     if waiting[ds] and not take(waiting[ds].pop(0)):
                         waiting[ds] = []
     chosen = [dict(row) for row in chosen]
-    val = _held_out(chosen, held_out, rng)
+    val = _held_out(chosen, held_out, random.Random(seed))
     for row in chosen:
         row["split"] = "val" if row["ds"] in val else "train"
     return sorted(chosen, key=lambda row: row["t1"])
