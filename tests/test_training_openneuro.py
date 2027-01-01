@@ -58,28 +58,44 @@ class TrainingList(unittest.TestCase):
         self.assertTrue(all(len(s) == 1 for s in splits.values()), "a dataset is on both sides")
         self.assertEqual(set().union(*splits.values()), {"train", "val"})
 
-    def test_select(self):
-        columns = ["filename", "ds", "t1", "age", "sex", "volume", "field", "vendor", "Weighted average (IQR)"]
-        table = [dict(zip(columns, (f"{d}_{i}", f"ds00{d:04d}", f"ds00{d:04d}/sub-{i:02d}/anat/sub-{i:02d}_T1w.nii.gz",
-                                    20 + 5 * (i % 10), "fm"[i % 2], 1.0, 3.0, "siemens", 60 if i == 0 else 85)))
-                 for d in range(8) for i in range(12)]
-        table.append({**table[1], "t1": table[1]["t1"].replace("anat/", "ses-2/anat/")})        # a second session
-        heads = {r["t1"]: (None, None) if "sub-05" in r["t1"] else (10, r["t1"]) for r in table}
+    def select(self, table, *args, **options):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "table.csv"
-            with open(path, "w", newline="") as handle:
-                writer = csv.DictWriter(handle, columns)
-                writer.writeheader()
-                writer.writerows(table)
-            rows = openneuro.select([path], ["ds000003", "ds000002/sub-03"], {20: 12, 30: 12, 45: 12}, per_dataset=6,
-                                    heads=heads)
-        self.assertEqual(len({(r["ds"], r["subject"]) for r in rows}), len(rows))
-        names = {f"{r['ds']}/{r['subject']}" for r in rows}
-        self.assertFalse({n for n in names if n.startswith("ds000003") or n == "ds000002/sub-03"})       # excluded
-        self.assertFalse({n for n in names if n.endswith(("sub-00", "sub-05"))})             # too poor, and gone
+            openneuro.write_list(table, path)
+            return openneuro.select([path], *args, **options)
+
+    def test_select(self):
+        table = [{**row(f"ds00{d:04d}", f"sub-{i:02d}"), "md5": f"{d}-{i}", "age": 20 + 5 * (i % 10), "sex": "fm"[i % 2],
+                  "edge": 0.8 if d < 3 else 1.0, "tiv_ml": 1400, "csf_share": 0.15, "ventricles_ml": 20, "contrast": 0.3,
+                  "cnr": 1 if i == 0 else 9} for d in range(8) for i in range(12)]
+        table[17].update(csf_share=0.4, ventricles_ml=150)                                     # ds000001/sub-05
+        table[7 * 12 + 11].update(csf_share=0.35, ventricles_ml=90)                            # ds000007/sub-11
+        quotas = {20: 12, 30: 12, 45: 12}
+        rows = self.select(table, ["ds000003", "ds000002/sub-03"], quotas, atrophied=2, per_dataset=6)
+        names = [f"{r['ds']}/{r['subject']}" for r in rows]
+        self.assertEqual(len(set(names)), len(names))
+        self.assertFalse([n for n in names if n.startswith("ds000003") or n == "ds000002/sub-03"])         # excluded
+        self.assertFalse([n for n in names if n.endswith("sub-00")])                                       # too poor
+        self.assertTrue({"ds000001/sub-05", "ds000007/sub-11"} <= set(names))                              # atrophied
         self.assertLessEqual(max(collections.Counter(r["ds"] for r in rows).values()), 6)
+        for low, high in ((20, 30), (30, 45), (45, 99)):
+            self.assertLessEqual(sum(low <= float(r["age"]) < high for r in rows), 12)
         sexes = collections.Counter(r["sex"] for r in rows)
         self.assertLess(abs(sexes["f"] - sexes["m"]), 0.4 * len(rows))
+
+    def test_fine_voxels_come_first(self):
+        table = [{**row(f"ds00{d:04d}", f"sub-{i:02d}"), "md5": f"{d}-{i}", "age": 30, "sex": "f", "edge": 0.8 if d == 4 else 1.0,
+                  "tiv_ml": 1400, "csf_share": 0.15, "ventricles_ml": 20, "contrast": 0.3, "cnr": 9}
+                 for d in range(8) for i in range(5)]
+        rows = self.select(table, [], {20: 8}, atrophied=0)
+        self.assertEqual(sum(r["ds"] == "ds000004" for r in rows), 5)
+        self.assertEqual(len(rows), 8)                                                        # and the rest is filled up
+
+    def test_validation_data_is_kept_out(self):
+        """The same scans are on OpenNeuro under two numbers."""
+        entries = openneuro.read_exclusions()
+        for ds in ("ds002366", "ds002620", "ds000228", "ds005270"):
+            self.assertEqual(openneuro.excluded_by(f"{ds}/sub-01/anat/sub-01_T1w.nii.gz", entries), ds)
 
 
 class Files(unittest.TestCase):
