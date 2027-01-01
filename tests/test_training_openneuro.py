@@ -58,6 +58,41 @@ class TrainingList(unittest.TestCase):
         self.assertTrue(all(len(s) == 1 for s in splits.values()), "a dataset is on both sides")
         self.assertEqual(set().union(*splits.values()), {"train", "val"})
 
+    def test_the_list_has_what_training_data_usually_lacks(self):
+        """Old people and atrophy, children, and fine voxels where the age allows them."""
+        rows = openneuro.read_list()
+        ages = [float(r["age"]) for r in rows]
+        self.assertGreater(sum(a >= 60 for a in ages), 0.3 * len(rows))
+        self.assertGreater(sum(a >= 75 for a in ages), 0.12 * len(rows))
+        self.assertGreater(sum(a < 13 for a in ages), 0.12 * len(rows))
+        self.assertGreaterEqual(min(ages), 5)
+        self.assertGreater(sum(float(r["edge"]) < 0.9 for r in rows), 0.6 * len(rows))
+        self.assertTrue(all(openneuro.good(r) for r in rows))
+        held = [r for r in rows if r["split"] == "val"]
+        strong = sorted(map(openneuro.atrophy_of, rows))[-80]
+        self.assertGreater(strong, 0.35)
+        for name, kind in (("children", lambda r: float(r["age"]) < 13), ("old", lambda r: float(r["age"]) >= 75),
+                           ("atrophy", lambda r: openneuro.atrophy_of(r) >= strong)):
+            self.assertGreaterEqual(sum(map(kind, held)), 0.04 * sum(map(kind, rows)), name)
+
+    def test_the_list_follows_from_the_candidates(self):
+        self.assertEqual(openneuro.select(), openneuro.read_list())
+
+    def test_datasets_that_may_share_people_stay_together(self):
+        split = {r["ds"]: r["split"] for r in openneuro.read_list()}
+        for group in openneuro.RELATED:
+            self.assertLessEqual(len({split[ds] for ds in group if ds in split}), 1, group)
+
+    def test_a_scan_without_measured_atrophy_has_none(self):
+        """NaN has no place in an order: a blank among the measured ones once hid most of the atrophied brains."""
+        blank = {"csf_share": "", "ventricles_ml": "", "tiv_ml": "1500"}
+        self.assertEqual(openneuro.atrophy_of(blank), 0)
+        table = [{**row("ds000001" if i < 10 else "ds000002", f"sub-{i:02d}"), "md5": str(i), "age": 70, "edge": 0.8, "tiv_ml": 1500,
+                  "contrast": 0.3, "cnr": 9, "csf_share": "" if i % 3 else 0.2 + 0.01 * i, "ventricles_ml": "" if i % 3 else 60}
+                 for i in range(20)]
+        rows = self.select(table, [], {60: 3}, atrophied=3)
+        self.assertEqual({r["subject"] for r in rows}, {"sub-18", "sub-15", "sub-12"})
+
     def select(self, table, *args, **options):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "table.csv"
