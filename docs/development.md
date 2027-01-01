@@ -43,7 +43,7 @@ Part of the [documentation of t1sim](../README.md#documentation).
 | `t1prep.nn` (`architectures`, `backends`, `weights`, `network`) | T1Prep | `training` | The networks that are trained, and their files |
 | tinygrad | tinygrad | `training.engine` | Gradients and the GPU |
 
-These packages are imported where they are needed and not when `t1sim` is: inside the functions of `unified`, `cleanup`, `atlas`, `anatomy` and `phantom`, and for `kspace`, which needs torch throughout, when `simulate.acquire` is asked for movement or ringing. The rest of the package works without them.
+These packages are imported where they are needed and not when `t1sim` is: inside the functions of `unified`, `cleanup`, `lesions`, `atlas`, `anatomy` and `phantom`, and for `kspace`, which needs torch throughout, when `simulate.acquire` is asked for movement or ringing. The rest of the package works without them.
 
 ## Tests
 

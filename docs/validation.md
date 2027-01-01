@@ -51,7 +51,7 @@ for snr in (15, 30, 60):
 | Voxel size | `resolution=1` | Image and ground truth at 1 mm, along the axes of the scan, the ground truth as the average of the fractions over each voxel. On the grid of the anatomy `upsample=True` gives a 1 mm scan resampled to 0.5 mm instead |
 | Cleanup | `clean=True` (the default) | Without it, vessels and dura count as grey matter in the ground truth |
 | Bias field | The default `(2, 0)`, or the stored fields `"A"`, `"B"`, `"C"` | One field for all scans makes the scans comparable |
-| Folder | One `out_dir` per kind of run | `write` refuses to replace a ground truth made with other settings, see [Names](simulation.md#names) |
+| Folder | One `out_dir` per kind of run | `write` refuses to replace a ground truth or an image made with other settings, see [Names](simulation.md#names) |
 
 Do not validate on scans a network was trained on, real or simulated.
 
@@ -67,7 +67,7 @@ Not exact, and by how much:
 
 | Source | Size | Why |
 | --- | --- | --- |
-| Cleanup | 29 ml and 23 ml of the ground truth on two scans differ from what the image shows | On purpose: vessels, dura and ventricle rims look like grey matter. Use `clean=False` to test a method against the image alone |
+| Cleanup | 29 ml and 23 ml of the ground truth on two scans differ from what the image shows, measured with an [earlier vessel detection](cleanup.md#measured) | On purpose: vessels, dura and ventricle rims look like grey matter. Use `clean=False` to test a method against the image alone |
 | Voxel size | On a ball with sharp boundaries acquired at 1 mm, the image differed from the mixture of the averaged fractions by 6.5% of the GM/WM contrast (RMS) and by up to 20% next to a boundary; pure white matter rang by -2 to +4% | The image has the point spread function of an acquisition (a cut of k-space, Gibbs ringing included), the ground truth the average over the box of a voxel. In a scanner it is the same, and the fractions stay the right answer to "how much of this voxel is grey matter" |
 | Movement | The image lies 0.1 to 0.5 mm from its ground truth for severity 1 to 3 | The offset of the magnitude image is estimated and removed, to that residue; a rotation of the apparent object is not removed |
 | Cortical thickness | 0.01 mm along rays on a sphere; the partial volume at its boundaries is 1.15 mm wide on the 0.5 mm grid | The label map is smoothed before the cortex is rebuilt, so the ground truth is smoother than its grid |

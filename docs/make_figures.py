@@ -13,7 +13,7 @@
 Every image is one axial slice of the grid the anatomy is made on, by
 default the scan at 0.5 mm, and everything shown is
 made by t1sim from the scan.  ``--cache`` keeps the slices, so that a change
-of the layout does not run the simulation again (about four minutes).
+of the layout does not run the simulation again (about six minutes).
 """
 
 from __future__ import annotations
