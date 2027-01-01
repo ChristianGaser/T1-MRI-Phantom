@@ -25,7 +25,7 @@ and a validation sees the same images every time.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from scipy import fft as sp_fft
@@ -353,10 +353,13 @@ class Generator:
 
         The hyperintensities of a bank are white matter here, unless the
         settings ask for them: not every anatomy has some, and all samples
-        need the same classes.
+        need the same classes.  So the tissues of the settings come last, in
+        the order of the settings, whether the bank has them or not.
         """
         labels = meta["labels"]
-        own = [name for i, name in enumerate(meta["tissues"]) if name not in self.tissues and labels[i] not in labels[:i]]
+        own = [name for i, name in enumerate(meta["tissues"])
+               if name not in self.tissues and labels[i] not in labels[:i]]
+
         return [*own, *self.tissues]
 
     def __call__(self, anatomy: Anatomy, seed) -> State:
@@ -376,6 +379,10 @@ class Generator:
         for name, about in self.tissues.items():
             if name not in anatomy.meta["tissues"]:
                 anatomy = anatomy.with_tissue(name, about["label"], 0.0)
+        if self.tissues:                            # their labels count, also for a tissue the bank has already
+            labels = [float(self.tissues[name]["label"]) if name in self.tissues else label
+                      for name, label in zip(anatomy.meta["tissues"], anatomy.meta["labels"])]
+            anatomy = replace(anatomy, meta={**anatomy.meta, "labels": labels})
         state = State(anatomy, Grid.like(anatomy.shape, self.shape), self.families)
         self._run("anatomy", state, root)
         self._run("contrast", state, root)

@@ -570,6 +570,7 @@ def run(settings: Settings, folder, report=print) -> dict:
         _save_state(path, now, {**header, "next": step, "best": None if math.isinf(best) else best})
 
     def check(step):
+        nonlocal best
         answer = answer_with(settings, engine, patches)
         groups = {"train": spread(train, settings.cases), "val": spread(held_out, settings.cases)}
         found = {name: summary(evaluate(settings, answer, files, keep=images / f"{name}_{fingerprint(files)}"))
@@ -583,10 +584,16 @@ def run(settings: Settings, folder, report=print) -> dict:
                    f"{found['train']['error']:.4f}, gap {found['gap']:+.4f}")
         else:
             report(f"step {step}: error on anatomies of the training {found['train']['error']:.4f}")
+        error = found.get("val", found["train"])["error"]
+        if error < best:
+            best = error
+            checkpoint(folder / "best.safetensors", step)
         return found
 
     samples = Samples(settings, train, first=first * settings.batch)
-    losses, found, began, waited, mark = [], {}, time.time(), 0.0, time.time()
+    # a run that is complete may have been stopped in its last validation
+    found = check(first) if first == settings.steps else {}
+    losses, began, waited, mark = [], time.time(), 0.0, time.time()
     for step, (x, y) in enumerate(_batches(samples, settings.batch, settings.workers), start=first):
         waited += time.time() - mark
         lr = learning_rate(step, settings.steps, settings.lr)
@@ -615,10 +622,6 @@ def run(settings: Settings, folder, report=print) -> dict:
             losses = []
         if done % settings.validate == 0 or done == settings.steps:
             found = check(done)
-            error = found.get("val", found["train"])["error"]
-            if error < best:
-                best = error
-                checkpoint(folder / "best.safetensors", done)
         mark = time.time()
     shutil.rmtree(images, ignore_errors=True)
     return found
