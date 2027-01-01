@@ -59,7 +59,7 @@ t1sim-train preview --task coarse --bank data/bank --out samples.png
 ```
 
 ```bash
-t1sim-train benchmark --task coarse --precision both --beam 0 2
+t1sim-train benchmark --task coarse
 ```
 
 ```bash
@@ -299,8 +299,9 @@ def lesions(state: State, rng, ...):
 
 The training runs on tinygrad alone: Metal on Apple silicon, CUDA or AMD elsewhere. T1Prep found that torch computes wrong results on Apple GPUs, silently, while another program uses the GPU, and that tinygrad's Metal kernels stayed exact under the same load. A training runs for days on a computer that somebody uses. torch is still a requirement of T1Prep and of the movement and the deformation in `t1sim`, which run in the workers on the CPU; the process that trains never loads it.
 
-- **Measure first.** `t1sim-train benchmark --task coarse --precision both --beam 0 2` times an update in every combination on the computer at hand, and compares the GPU with the CPU. `--beam 2` lets tinygrad search for faster kernels; the search takes minutes the first time and is kept on disk. Train with the fastest.
-- **Half precision** is the default. The volumes inside the network are kept in 16 bits; the weights, their gradients, the norms and the loss in 32. On the CPU the gradients correlate with those in single precision by 0.99999 (Unet3d) and 0.9998 (LinkNet3d); the largest difference the benchmark prints is then up to about 1e-2 of the largest gradient, and 1e-3 or less in single precision. Validations and the exported networks are in single precision.
+- **Measure first.** `t1sim-train benchmark --task coarse` times an update on the computer at hand, and compares the GPU with the CPU. `--precision both` does so for both precisions.
+- **Searching for faster kernels** is possible with `--beam 2`, in the benchmark and in a training. tinygrad then tries many versions of each of the 368 kernels of the coarse network, 9000 in the first of several rounds, and for the other precision of 355 more. This takes far longer than the benchmark itself: on a Mac it was not finished after 20 minutes. What it gains is not known. A kernel that was searched is kept on disk, so nothing is lost by stopping. `TimeoutException` with `Exception ignored` is a version that took more than 10 s to compile and is given up. The search pays only where the GPU is the limit and not the workers.
+- **Half precision** is the default. The volumes inside the network are kept in 16 bits; the weights, their gradients, the norms and the loss in 32. On the CPU the gradients correlate with those in single precision by 0.99999 (Unet3d) and 0.9998 (LinkNet3d); the largest difference the benchmark prints for `coarse` is then about 1e-2 of the largest gradient, 1.1e-2 on a CPU and 1.4e-2 on a Mac. Validations and the exported networks are in single precision.
 - **Derivatives.** tinygrad differentiates a 3 x 3 x 3 convolution and an instance norm correctly but at twice the cost: `engine.py` gives it their derivatives. An update of the coarse network takes 2630 billion operations instead of 4250, close to the 2400 of the convolutions alone, and loads 1.3 TB from memory instead of 3.7.
 - **The log** says how long the GPU waits for samples. If it waits, use more `--workers`.
 - **No training on parts of the volume.** U-Nets are often trained on cubes, which are cheap. These networks normalise over the whole volume they see, and a cube has other statistics than a brain with the background around it: networks trained on cubes had an error of 0.7 to 1.3 on whole volumes where one trained on whole volumes had 0.33 for the same number of computed voxels, and still 0.61 after a last fifth on whole volumes (small networks, 3 mm voxels).
@@ -320,5 +321,5 @@ Checked:
 Not checked:
 
 - **No network has been trained to the end.** This was written on a computer without a GPU. Whether the result is better than the present networks, on T1w or on anything else, is open. `t1sim-train evaluate --task coarse --bank data/bank runs/coarse/ <T1Prep's model folder>` compares them on simulated held-out images; T1Prep's `make phantom` and real scans have the last word.
-- **Apple silicon was measured once**, with the first version and for `coarse` only: 7.8 s per update, 7.3 GB, and gradients that differ from those of the CPU by 4.4e-4 of the largest, for a reason that was not found. Half precision and the new derivatives have not run on a Mac yet; `t1sim-train benchmark` checks their gradients against the CPU before it is worth starting a run.
+- **On Apple silicon only the benchmark of `coarse` was run**, on one Mac: 2.16 s per update and 5.5 GB in half precision. The first version took 7.80 s and 7.3 GB; its gradients, in single precision, differed from those of the CPU by 4.4e-4 of the largest, for a reason that was not found. No training has run there yet.
 - The numbers of steps, the learning rate and the ranges of the augmentations are starting points.
