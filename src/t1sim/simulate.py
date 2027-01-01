@@ -75,7 +75,7 @@ import numpy as np
 from scipy import ndimage
 
 from . import __version__, anatomy, artefacts, atlas, bids, cleanup, frontend, lesions as wmh, synthesis
-from ._volume import grid_voxel_size
+from ._volume import grid_voxel_size, voxel_size
 
 #: The grids an image can be acquired on (see the module notes).
 GRIDS = ("scan", "anatomy", "working", "deepmriprep")
@@ -125,7 +125,22 @@ def _atrophy_options(spec) -> list:
             out.append({"atlas": item.get("atlas", "Hammers"), "region": int(region),
                         "change": change, "mode": item.get("mode", "thinning"),
                         "tissues": tuple(item.get("tissues", ("GM",))), "reach": float(item.get("reach", 10.0))})
+            anatomy.check_atrophy(change, out[-1]["mode"], out[-1]["tissues"])
     return out
+
+
+def _anatomy_options(thickness, atrophy, clean, lesions) -> tuple:
+    """The options of :func:`ground_truth`, checked: ``(thickness, atrophies, clean)``."""
+    atrophies = _atrophy_options(atrophy)
+    thick = np.atleast_1d(np.asarray(thickness, dtype=float))
+    if thick.any():
+        anatomy.thickness_values(thick)
+        if atrophies:
+            raise ValueError("a simulated thickness and an atrophy cannot be combined")
+    clean = _clean_options(clean)
+    if lesions not in LESIONS:
+        raise ValueError(f"lesions is one of {', '.join(LESIONS)}, not {lesions!r}")
+    return thick, atrophies, clean
 
 
 def _atlas_name(name) -> str:
@@ -251,19 +266,16 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
           (for the sidecars);
         - ``lesions``: the mask of the white matter hyperintensities, None
           with ``lesions="keep"``; that of the anatomy before an atrophy;
+        - ``skullstripped``: whether the scan holds a brain alone;
         - ``scan_image`` and ``world``: the denoised scan on its own grid
           and the registration from the millimetres of the scan to those of
           the template, for an image on the grid of the scan.
     """
-    atrophies = _atrophy_options(atrophy)
-    thick = np.atleast_1d(np.asarray(thickness, dtype=float))
-    if thick.any() and atrophies:
-        raise ValueError("a simulated thickness and an atrophy cannot be combined")
-    clean = _clean_options(clean)
-    if lesions not in LESIONS:
-        raise ValueError(f"lesions is one of {', '.join(LESIONS)}, not {lesions!r}")
+    thick, atrophies, clean = _anatomy_options(thickness, atrophy, clean, lesions)
 
     if seg is None:
+        for item in atrophies:
+            atlas.find(item["atlas"])                   # a wrong name is an error now and not after the front end
         if verbose:
             print("Ground truth: segmentation of the scan", flush=True)
         seg = frontend.segment(scan, template_dir=template_dir, verbose=False, deformation=True, space=space)
@@ -367,6 +379,7 @@ def ground_truth(scan, thickness=0, atrophy=None, clean=True, template_dir=None,
         "scan": str(scan) if scan is not None else "", "tags": bids.label(tags),
         "settings": settings, "cleaned": bool(clean), "parameters": parameters,
         "scan_image": seg.get("scan"), "world": seg.get("world"), "lesions": found,
+        "skullstripped": bool(seg.get("params", {}).get("skullstripped", False)),
     }
     if jacobian is not None:
         out["jacobian"] = jacobian
@@ -405,6 +418,8 @@ def _bias_field(truth: dict, shape, voxel, iy, percent: float, kind, scan_id: st
     if isinstance(kind, str):
         bias = artefacts.template_bias_field(kind, iy, truth["template_mat"], percent)
         name = kind if len(kind) == 1 else "File"
+        if name == "File":
+            parameters["BiasFieldFile"] = kind
     else:
         strength, seed = (list(kind) + [0])[:2]
         name = f"T{int(round(strength))}"
@@ -529,6 +544,39 @@ def _averaged(truth: dict, acquisition, fractions: np.ndarray, jacobian) -> tupl
     return kept[key][2:]
 
 
+def _check_acquisition(snr: float = 40.0, noise_percent: float = 0.0, bias_percent: float = 30.0, bias_type=(2, 0),
+                       contrast: float = 1.0, resolution=None, upsample: bool = False, motion=0, ringing=0,
+                       seed: int = None, grid: str = "scan") -> None:
+    """Raise an error for options of :func:`acquire` that are wrong whatever the anatomy: before the front end runs."""
+    if grid not in GRIDS:
+        raise ValueError(f"grid is one of {', '.join(map(repr, GRIDS))}")
+    if grid == "scan" and upsample:
+        raise ValueError("upsample brings the image back onto the 0.5 mm grid of the ground truth; "
+                         "on the grid of the scan the ground truth has the voxels of the image")
+    if snr < 0 or noise_percent < 0:
+        raise ValueError("snr and noise_percent cannot be negative")
+    if not contrast > 0:
+        raise ValueError("contrast is the exponent of a power law and has to be positive")
+    if resolution is not None:
+        voxel_size(resolution)
+    if bias_percent != 0:
+        if isinstance(bias_type, str):
+            artefacts.bias_field_file(bias_type)
+        elif round(bias_type[0]) < 1:
+            raise ValueError("the strength of a simulated bias field is at least 1")
+    if motion or ringing:
+        from . import kspace
+
+        kspace.resolve_motion(motion, np.eye(4), (2, 2, 2))
+        kspace.resolve_ringing(ringing, np.eye(4))
+
+
+def _acquired_tag(voxel: np.ndarray) -> str:
+    """``Acq1mm`` or ``Acq1x1x1p5mm``, for an image that is acquired at *voxel* mm and brought back onto its grid."""
+    sizes = voxel if np.ptp(voxel) > 1e-6 else voxel[:1]
+    return "Acq" + "x".join(bids.number(round(v, 2)) for v in sizes) + "mm"
+
+
 def acquire(truth: dict, snr: float = 40.0, noise_percent: float = 0.0, bias_percent: float = 30.0,
             bias_type=(2, 0), contrast: float = 1.0, resolution=None, upsample: bool = False,
             motion=0, ringing=0, seed: int = None, grid: str = "scan") -> dict:
@@ -592,20 +640,14 @@ def acquire(truth: dict, snr: float = 40.0, noise_percent: float = 0.0, bias_per
         A dict: ``image``; ``label`` and ``fractions`` ((X, Y, Z, 3): CSF,
         GM, WM), the ground truth on the grid of the image; ``affine`` of
         that grid; ``bias`` (the field, or None); ``jacobian`` (of an
-        atrophy, on that grid, or None); ``tags`` (of the acquisition) and
-        ``parameters`` (for the sidecar).
+        atrophy, on that grid, or None); ``tags`` (of the acquisition),
+        ``parameters`` (for the sidecar) and ``settings`` (what was asked
+        for and the tags do not hold).
     """
-    if grid not in GRIDS:
-        raise ValueError(f"grid is one of {', '.join(map(repr, GRIDS))}")
-    if grid == "scan" and upsample:
-        raise ValueError("upsample brings the image back onto the 0.5 mm grid of the ground truth; "
-                         "on the grid of the scan the ground truth has the voxels of the image")
+    _check_acquisition(snr, noise_percent, bias_percent, bias_type, contrast, resolution, upsample, motion,
+                       ringing, seed, grid)
     # without another voxel size there is nothing to bring back, and the name and the noise stay those without it
     upsample = bool(upsample) and resolution is not None
-    if snr < 0 or noise_percent < 0:
-        raise ValueError("snr and noise_percent cannot be negative")
-    if not contrast > 0:
-        raise ValueError("contrast is the exponent of a power law and has to be positive")
     space = truth.get("space", "template")
     affine = truth["affine"]
     image, label, fractions = truth["ideal"], truth["label"], truth["fractions"]
@@ -658,7 +700,7 @@ def acquire(truth: dict, snr: float = 40.0, noise_percent: float = 0.0, bias_per
         parameters["ContrastChange"] = float(contrast)
         parameters["TissueIntensities"] = {tissue: round(value, 3) for tissue, value in means.items()}
 
-    bias = None
+    bias, described = None, {}
     parameters["BiasFieldStrength"] = float(bias_percent)
     if bias_percent != 0:
         bias, tag["bias"], described = _bias_field(truth, image.shape, voxel, iy, bias_percent, bias_type, scan_id)
@@ -681,8 +723,7 @@ def acquire(truth: dict, snr: float = 40.0, noise_percent: float = 0.0, bias_per
             lattice = (coarser.shape, coarser.affine)
             parameters["AcquisitionVoxelSize"] = coarser.voxel.tolist()
             if upsample:
-                sizes = coarser.voxel if np.ptp(coarser.voxel) > 1e-6 else coarser.voxel[:1]
-                tag["acquisition"] = "Acq" + "x".join(bids.number(round(v, 2)) for v in sizes) + "mm"
+                tag["acquisition"] = _acquired_tag(coarser.voxel)
         acquisition = artefacts.ObliqueAcquisition(image.shape, truth["template_affine"], *lattice)
         image = np.maximum(acquisition.acquire(image), 0)
         truth_on = fine if upsample else acquisition
@@ -696,8 +737,7 @@ def acquire(truth: dict, snr: float = 40.0, noise_percent: float = 0.0, bias_per
         image = np.maximum(acquisition.acquire(image), 0)     # as on the grid of the scan: nothing below 0
         parameters["AcquisitionVoxelSize"] = acquisition.voxel.tolist()
         if upsample:
-            sizes = acquisition.voxel if np.ptp(acquisition.voxel) > 1e-6 else acquisition.voxel[:1]
-            tag["acquisition"] = "Acq" + "x".join(bids.number(round(v, 2)) for v in sizes) + "mm"
+            tag["acquisition"] = _acquired_tag(acquisition.voxel)
             back = acquisition.to_fine
         else:
             label, fractions = acquisition.average(label), acquisition.average(fractions)
@@ -715,12 +755,13 @@ def acquire(truth: dict, snr: float = 40.0, noise_percent: float = 0.0, bias_per
         tag["seed"] = f"Seed{int(seed)}"                # other noise, other file
     parameters["Seed"] = int(seed)
     motion_seed, noise_seed = np.random.SeedSequence(int(seed)).spawn(2)
+    move = ring = None
     if motion or ringing:
         from . import kspace
 
-        ring = kspace.resolve_ringing(ringing, acquired_affine) if ringing else None
-        if motion:
-            move = kspace.resolve_motion(motion, acquired_affine, image.shape)
+        ring = kspace.resolve_ringing(ringing, acquired_affine)
+        move = kspace.resolve_motion(motion, acquired_affine, image.shape)       # None for a severity of 0 or less
+        if move is not None:
             image, parameters["Motion"] = kspace.add_motion(
                 image, move, acquired_affine, int(motion_seed.generate_state(1)[0]), ringing=ring)
             tag["kspace"] = f"Motion{bids.number(move['severity'])}"
@@ -741,21 +782,49 @@ def acquire(truth: dict, snr: float = 40.0, noise_percent: float = 0.0, bias_per
     parameters["VoxelSize"] = [round(float(v), 4) for v in grid_voxel_size(out_affine)]
     return {"image": image.astype(np.float32, copy=False), "label": label, "fractions": fractions,
             "affine": out_affine, "bias": bias, "jacobian": jacobian,
-            "tags": bids.label("".join(tag.values())), "parameters": parameters}
+            "tags": bids.label("".join(tag.values())), "parameters": parameters,
+            "settings": {**described, "Motion": move, "Ringing": ring, "Seed": int(seed)}}
 
 
 # ----------------------------------------------------------------------- files
-def _refuse_another_ground_truth(path: Path, settings: dict) -> None:
-    """Stop before the ground truth of another simulation is replaced.
+def _image_settings(truth: dict, acquired: dict, settings: dict) -> dict:
+    """What an image is made with, as far as its name does not hold it.
 
-    Images that differ in the acquisition alone share the files of one
-    ground truth, and its name does not hold every setting.  Replacing it
+    Args:
+        truth, acquired: See :func:`write`.
+        settings: Those of the ground truth.
+
+    Returns:
+        The settings of the acquisition and of the anatomy.  The image
+        shows what the cleanup and ``lesions="label"`` correct, so they do
+        not count, unless the anatomy was changed after them.
+    """
+    settings = {**settings, **acquired["settings"]}
+    if not settings["Atrophy"]:
+        settings.pop("Cleanup")
+        if not settings["Thickness"] and settings.get("Lesions") == "label":
+            settings.pop("Lesions")
+    return settings
+
+
+def _refuse_another_simulation(path: Path, settings: dict, record: str, what: str, loss: str = "") -> None:
+    """Stop before a file of another simulation is replaced.
+
+    The names do not hold every setting.  Images that differ in the
+    acquisition alone share the files of one ground truth: replacing it
     with one of another grid or another cleanup would leave the images that
-    are already there with a ground truth that is not theirs.
+    are already there with a ground truth that is not theirs.  An image of
+    another bias field or another movement would be lost.
+
+    Args:
+        path: The file that is about to be written.
+        settings: What it is made with.
+        record: The entry of its sidecar that holds them.
+        what, loss: What it is, and who would miss it, for the message.
     """
     if not path.is_file():
         return
-    known = (bids.read_sidecar(path) or {}).get("GroundTruthSettings")
+    known = (bids.read_sidecar(path) or {}).get(record)
     if known is None:                                   # written without this record: the grid at least
         if tuple(nib.load(str(path)).shape) != tuple(settings["Shape"]):
             raise FileExistsError(f"{path} exists on another grid; write to another folder")
@@ -763,10 +832,8 @@ def _refuse_another_ground_truth(path: Path, settings: dict) -> None:
     new = bids.as_json(settings)
     differing = sorted(key for key in set(known) | set(new) if known.get(key) != new.get(key))
     if differing:
-        raise FileExistsError(
-            f"{path} is the ground truth of another simulation of this scan (it differs in "
-            f"{', '.join(differing)}), and the images that belong to it would lose it: "
-            "write to another folder (out_dir)")
+        raise FileExistsError(f"{path} is {what} of another simulation of this scan (it differs in "
+                              f"{', '.join(differing)}){loss}: write to another folder (out_dir)")
 
 
 def write(truth: dict, acquired: dict, out_dir=None, derivatives: bool = True,
@@ -788,8 +855,8 @@ def write(truth: dict, acquired: dict, out_dir=None, derivatives: bool = True,
         {"CSF": ..., "GM": ..., "WM": ...}, ...}``.
 
     Raises:
-        FileExistsError: The folder holds a ground truth of the same name
-            that was made with other settings or on another grid.
+        FileExistsError: The folder holds a ground truth or an image of the
+            same name that was made with other settings or on another grid.
     """
     scan = truth["scan"] or "simulation_T1w.nii.gz"
     if out_dir is None:
@@ -805,10 +872,11 @@ def write(truth: dict, acquired: dict, out_dir=None, derivatives: bool = True,
         # resolution only if it is not that of the scan
         base = bids.prefix(scan)
         if "AcquisitionVoxelSize" in acquired["parameters"] or acquired["parameters"]["Grid"] != "scan":
-            base += f"_{bids.resolution_entity(grid_voxel_size(affine))}"
+            base = f"{bids.prefix(scan, ['res'])}_{bids.resolution_entity(grid_voxel_size(affine))}"
         code = 1 if truth.get("scan_image") is None else frontend.world_code(truth["scan_image"])
     else:
-        base = f"{bids.prefix(scan)}_space-{bids.SPACE}_{bids.resolution_entity(grid_voxel_size(affine))}"
+        base = (f"{bids.prefix(scan, ['space', 'res'])}_space-{bids.SPACE}_"
+                f"{bids.resolution_entity(grid_voxel_size(affine))}")
         code = bids.TEMPLATE_CODE
     anat = truth["tags"]
     lesions = truth["settings"].get("Lesions")
@@ -817,17 +885,22 @@ def write(truth: dict, acquired: dict, out_dir=None, derivatives: bool = True,
     truth_base = base + (f"_desc-{truth_desc}" if truth_desc else "")
     settings = {**truth["settings"], "Grid": acquired["parameters"]["Grid"],
                 "Shape": list(acquired["label"].shape)}
-    _refuse_another_ground_truth(folder / f"{truth_base}_dseg{ext}", settings)
+    _refuse_another_simulation(folder / f"{truth_base}_dseg{ext}", settings, "GroundTruthSettings",
+                               "the ground truth", ", and the images that belong to it would lose it")
+    image_path = folder / f"{base}_desc-{image_desc}_T1w{ext}"
+    image_settings = _image_settings(truth, acquired, settings)
+    _refuse_another_simulation(image_path, image_settings, "ImageSettings", "the image")
     if pipeline is not None:
-        bids.write_dataset_description(pipeline)
+        bids.write_dataset_description(pipeline, raw=bool(source))
     common = {"GeneratedBy": [bids.GENERATED_BY]}
     if source:
         common["Sources"] = [source]
     files = {}
 
-    files["T1w"] = bids.save(acquired["image"], affine, folder / f"{base}_desc-{image_desc}_T1w{ext}", code=code)
-    bids.write_sidecar(files["T1w"], {**common, "SimulationParameters": {**truth["parameters"],
-                                                                         **acquired["parameters"]}})
+    files["T1w"] = bids.save(acquired["image"], affine, image_path, code=code)
+    bids.write_sidecar(files["T1w"], {
+        **common, "SkullStripped": truth["skullstripped"],
+        "SimulationParameters": {**truth["parameters"], **acquired["parameters"]}, "ImageSettings": image_settings})
     # the label map as CAT12 stores it: 16 bit in steps of 1/765
     files["dseg"] = bids.save(acquired["label"], affine, folder / f"{truth_base}_dseg{ext}",
                               scale=1 / 765, dtype=np.int16, code=code)
@@ -884,6 +957,7 @@ def simulate(scan, out_dir=None, derivatives: bool = True, thickness=0, atrophy=
         ``{"files": ..., "truth": ..., "acquired": ...}``.
     """
     if truth is None:
+        _check_acquisition(**acquisition)               # now and not after the front end
         truth = ground_truth(scan, thickness=thickness, atrophy=atrophy, clean=clean,
                              template_dir=template_dir, verbose=verbose, space=space, lesions=lesions)
     if verbose:
@@ -958,25 +1032,35 @@ def main(argv=None) -> int:
         return 1
     args = parser.parse_args(argv)
 
-    bias_type = _bias_type_argument(args.bias_type)
-    atrophy = [{"atlas": a, "regions": [int(r)], "change": float(c), "mode": args.atrophy_mode}
-               for a, r, c in (args.atrophy or [])]
     resolution = None if not args.resolution else (args.resolution[0] if len(args.resolution) == 1
                                                    else tuple(args.resolution))
     thickness = args.thickness[0] if len(args.thickness) == 1 else tuple(args.thickness)
+    try:                                                # all of it before the minutes the front end takes
+        acquisition = dict(noise_percent=args.noise_percent, bias_percent=args.bias,
+                           bias_type=_bias_type_argument(args.bias_type), contrast=args.contrast,
+                           resolution=resolution, upsample=args.upsample, motion=args.motion,
+                           ringing=args.ringing, grid=args.grid)
+        _check_acquisition(min(args.snr), **acquisition)
+        atrophy = [{"atlas": a, "regions": [int(r)], "change": float(c), "mode": args.atrophy_mode}
+                   for a, r, c in (args.atrophy or [])]
+        _anatomy_options(thickness, atrophy, not args.no_clean, args.lesions)
+    except (ValueError, FileNotFoundError) as error:
+        parser.error(str(error))
+    failed = 0
     for scan in args.scans:
-        truth = ground_truth(scan, thickness=thickness, atrophy=atrophy, clean=not args.no_clean,
-                             verbose=args.verbose, space=args.space, lesions=args.lesions)
-        for snr in args.snr:
-            for seed in args.seed:
-                result = simulate(scan, out_dir=args.out_dir, derivatives=not args.no_derivatives,
-                                  truth=truth, save_bias=args.save_bias, verbose=args.verbose,
-                                  snr=snr, noise_percent=args.noise_percent, bias_percent=args.bias,
-                                  bias_type=bias_type, contrast=args.contrast, resolution=resolution,
-                                  upsample=args.upsample, motion=args.motion, ringing=args.ringing,
-                                  seed=seed, grid=args.grid)
-                print(result["files"]["T1w"])
-    return 0
+        try:
+            truth = ground_truth(scan, thickness=thickness, atrophy=atrophy, clean=not args.no_clean,
+                                 verbose=args.verbose, space=args.space, lesions=args.lesions)
+            for snr in args.snr:
+                for seed in args.seed:
+                    result = simulate(scan, out_dir=args.out_dir, derivatives=not args.no_derivatives,
+                                      truth=truth, save_bias=args.save_bias, verbose=args.verbose,
+                                      snr=snr, seed=seed, **acquisition)
+                    print(result["files"]["T1w"])
+        except Exception as error:                      # one scan that fails does not end the run
+            failed += 1
+            print(f"t1sim: {scan}: {type(error).__name__}: {error}", file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

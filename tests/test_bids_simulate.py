@@ -1,5 +1,7 @@
 """Names and sidecars (:mod:`t1sim.bids`) and the pipeline (:mod:`t1sim.simulate`) on a small made-up brain."""
 
+import contextlib
+import io
 import json
 import re
 import sys
@@ -33,6 +35,10 @@ class TestNames(unittest.TestCase):
     def test_the_entities_of_the_input_are_kept(self):
         self.assertEqual(bids.prefix("/d/sub-01_ses-2_acq-mprage_desc-old_T1w.nii.gz"), "sub-01_ses-2_acq-mprage")
         self.assertEqual(bids.prefix("colin27_t1_tal_hires.nii"), "colin27_t1_tal_hires")
+        scan = "sub-01_space-orig_res-1p5mm_desc-preproc_T1w.nii.gz"
+        self.assertEqual(bids.prefix(scan), "sub-01_space-orig_res-1p5mm")
+        self.assertEqual(bids.prefix(scan, ["res"]), "sub-01_space-orig")           # what the output gets anew
+        self.assertEqual(bids.prefix(scan, ["space", "res"]), "sub-01")
 
     def test_the_resolution_entity(self):
         self.assertEqual(bids.resolution_entity([0.497, 0.4976, 0.497]), "res-0p5mm")
@@ -42,7 +48,7 @@ class TestNames(unittest.TestCase):
         folder, pipeline, source = bids.output_folder("/data/study/sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz")
         self.assertEqual(pipeline, Path("/data/study/derivatives") / f"t1sim-{bids.GENERATED_BY['Version']}")
         self.assertEqual(folder, pipeline / "sub-01" / "ses-1" / "anat")
-        self.assertEqual(source, "bids::sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz")
+        self.assertEqual(source, "bids:raw:sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz")
 
     def test_other_scans_get_a_derivatives_folder_next_to_theirs(self):
         folder, pipeline, source = bids.output_folder("/data/scans/colin.nii")
@@ -83,8 +89,16 @@ class TestFiles(unittest.TestCase):
         self.assertEqual(path.name, "x_T1w.json")
         self.assertEqual(json.loads(path.read_text()), {"a": 1.5, "b": [0, 1, 2], "c": {"d": True}})
 
+    def test_the_sources_are_in_the_dataset_that_is_linked_to(self):
+        folder, pipeline, source = bids.output_folder(self.folder / "sub-01" / "anat" / "sub-01_T1w.nii.gz")
+        bids.write_dataset_description(pipeline, raw=True)
+        links = json.loads((pipeline / "dataset_description.json").read_text())["DatasetLinks"]
+        name, path = re.match(r"bids:(\w+):(.*)", source).groups()
+        self.assertEqual((pipeline / links[name] / path).resolve(), (self.folder / "sub-01/anat/sub-01_T1w.nii.gz").resolve())
+
     def test_the_dataset_description_is_written_once(self):
         bids.write_dataset_description(self.folder / "t1sim-x")
+        self.assertNotIn("DatasetLinks", (self.folder / "t1sim-x" / "dataset_description.json").read_text())
         text = json.loads((self.folder / "t1sim-x" / "dataset_description.json").read_text())
         self.assertEqual((text["DatasetType"], text["GeneratedBy"][0]["Name"]), ("derivative", "t1sim"))
         (self.folder / "t1sim-x" / "dataset_description.json").write_text("{}")
@@ -258,12 +272,103 @@ class TestThePipeline(unittest.TestCase):
             with self.assertRaisesRegex(FileExistsError, "Shape"):
                 simulate.write(self.truth, coarse, out_dir=folder)
             # a ground truth that was written without the record of its settings is checked by its grid
-            dseg = next(Path(folder).glob("*_dseg.json"))
-            dseg.write_text("{}")
+            def forget():
+                for sidecar in Path(folder).glob("*.json"):
+                    sidecar.write_text("{}")
+
+            forget()
             simulate.write(other, acquired, out_dir=folder)
-            dseg.write_text("{}")
+            forget()
             with self.assertRaisesRegex(FileExistsError, "another grid"):
                 simulate.write(self.truth, coarse, out_dir=folder)
+
+    def test_an_image_of_other_settings_is_not_replaced(self):
+        """Settings the name does not hold: the first image would be lost without a word."""
+        def acquire(**options):
+            return simulate.acquire(self.truth, grid="working", **{"snr": 0, **options})
+
+        pairs = {"BiasFieldSeed": (dict(bias_type=(2, 0)), dict(bias_type=(2, None)))}
+        if HAVE_TORCH:
+            pairs["Ringing"] = dict(ringing=1, seed=1), dict(ringing={"strength": 1, "k0": 0.4}, seed=1)
+            pairs["Motion"] = dict(motion=1, seed=1), dict(motion={"severity": 1, "pe": "x"}, seed=1)
+        for name, (first, second) in pairs.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                files = simulate.write(self.truth, acquire(**first), out_dir=folder)
+                written = files["T1w"].read_bytes()
+                with self.assertRaisesRegex(FileExistsError, f"the image of another simulation.*{name}"):
+                    simulate.write(self.truth, acquire(**second), out_dir=folder)
+                self.assertEqual(files["T1w"].read_bytes(), written)
+                simulate.write(self.truth, acquire(**first), out_dir=folder)            # the same one again
+
+    def test_the_file_of_a_bias_field_counts(self):
+        fields = [np.linspace(0.8, 1.2, 40 * 44 * 36).reshape(40, 44, 36)[::step] for step in (1, -1)]
+        with tempfile.TemporaryDirectory() as folder:
+            for name, field in zip("ab", fields):
+                nib.save(nib.Nifti1Image(field.astype(np.float32), np.diag([0.5, 0.5, 0.5, 1])), Path(folder) / f"rf_{name}.nii")
+            one, two = (simulate.acquire(self.truth, bias_type=str(Path(folder) / f"rf_{name}.nii"), grid="working")
+                        for name in "ab")
+            self.assertEqual(one["tags"], two["tags"])
+            simulate.write(self.truth, one, out_dir=folder)
+            with self.assertRaisesRegex(FileExistsError, "BiasFieldFile"):
+                simulate.write(self.truth, two, out_dir=folder)
+
+    def test_the_sidecar_says_whether_the_image_holds_a_skull(self):
+        for stripped in (False, True):
+            truth = simulate.ground_truth("x_T1w.nii.gz", seg={**self.seg, "params": {"skullstripped": stripped}}, clean=False)
+            with tempfile.TemporaryDirectory() as folder:
+                files = simulate.write(truth, simulate.acquire(truth, grid="working"), out_dir=folder)
+                self.assertIs(bids.read_sidecar(files["T1w"])["SkullStripped"], stripped)
+
+    def test_entities_are_not_doubled(self):
+        scan = "/data/sub-07/anat/sub-07_space-orig_res-1mm_T1w.nii.gz"
+        truth = simulate.ground_truth(scan, seg=self.seg, clean=False)
+        with tempfile.TemporaryDirectory() as folder:
+            files = simulate.write(truth, simulate.acquire(truth, grid="working"), out_dir=folder)
+            self.assertEqual(files["dseg"].name, "sub-07_space-MNI152NLin2009cAsym_res-0p5mm_dseg.nii.gz")
+
+    @unittest.skipUnless(HAVE_TORCH, "needs torch")
+    def test_a_movement_without_severity_is_none(self):
+        still = simulate.acquire(self.truth, grid="working", seed=1)
+        for motion in (-1, {"severity": 0}):
+            with self.subTest(motion=motion):
+                acquired = simulate.acquire(self.truth, grid="working", seed=1, motion=motion)
+                np.testing.assert_array_equal(acquired["image"], still["image"])
+                self.assertEqual(acquired["tags"], still["tags"])
+                self.assertNotIn("Motion", acquired["parameters"])
+
+    def test_wrong_options_are_found_before_the_front_end(self):
+        wrong = (["--upsample"], ["--resolution", "1", "1"], ["--snr", "20", "-5"], ["--contrast", "0"],
+                 ["--bias-type", "D"], ["--bias-type", "0"], ["--thickness", "2", "3"], ["--atrophy", "Hammers", "28", "-0.9"],
+                 *([["--ringing", "-1"]] if HAVE_TORCH else []))
+        for options in wrong:
+            with self.subTest(options), mock.patch("t1sim.frontend.segment", side_effect=AssertionError("it ran")), \
+                    contextlib.redirect_stderr(io.StringIO()) as said:
+                with self.assertRaises(SystemExit) as stopped:
+                    simulate.main(["x_T1w.nii.gz", *options])
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("t1sim: error: ", said.getvalue())
+        with mock.patch("t1sim.frontend.segment", side_effect=AssertionError("it ran")):
+            with self.assertRaisesRegex(ValueError, "grid is one of"):
+                simulate.simulate("x_T1w.nii.gz", grid="other")
+            with mock.patch("t1sim.atlas.template_folder", return_value=Path(__file__).parent):
+                with self.assertRaisesRegex(FileNotFoundError, "Hamers"):
+                    simulate.ground_truth("x_T1w.nii.gz", atrophy={"atlas": "Hamers", "regions": [28], "change": -0.1})
+
+    def test_a_scan_that_fails_does_not_end_the_run(self):
+        def segment(scan, **options):
+            if "sub-02" in scan:
+                raise ValueError("no brain")
+            return self.seg
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch("t1sim.frontend.segment", side_effect=segment), \
+                contextlib.redirect_stderr(io.StringIO()) as errors, contextlib.redirect_stdout(io.StringIO()) as said:
+            scans = [f"sub-0{i}_T1w.nii.gz" for i in (1, 2, 3)]
+            options = ["--no-clean", "--grid", "working", "--out-dir", folder]
+            self.assertEqual(simulate.main([*scans, *options]), 1)
+            self.assertEqual(len(list(Path(folder).glob("*_dseg.nii.gz"))), 2)
+            self.assertEqual(simulate.main([scans[0], *options]), 0)
+        self.assertEqual(errors.getvalue(), "t1sim: sub-02_T1w.nii.gz: ValueError: no brain\n")
+        self.assertEqual(len(said.getvalue().splitlines()), 3)
 
     def test_the_bias_field_is_written_under_the_name_of_its_image(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -704,6 +809,24 @@ class TestAtrophyInThePipeline(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls._tmp.cleanup()
+
+    def test_an_image_of_another_deformation_is_not_replaced(self):
+        """The deformation follows from the ground truth; its cleanup and its lesions are not in the name of the image."""
+        plain = simulate.ground_truth("/data/sub-07/anat/sub-07_T1w.nii.gz", seg=self.seg, clean=False)
+        others = ({"Cleanup": {"vessels": True, "dura": 4.0, "pve": True}}, {"Lesions": "label"})
+        for truth, refused in ((self.one, True), (plain, False)):
+            acquired = simulate.acquire(truth, grid="working")
+            for changed in others:
+                with self.subTest(changed=changed, refused=refused), tempfile.TemporaryDirectory() as folder:
+                    simulate.write(truth, acquired, out_dir=folder)
+                    other = dict(truth, settings={**truth["settings"], **changed}, cleaned="Cleanup" in changed)
+                    if refused:
+                        with self.assertRaisesRegex(FileExistsError, f"the image of .*{next(iter(changed))}"):
+                            simulate.write(other, acquired, out_dir=folder)
+                    else:                               # one image with two ground truths
+                        simulate.write(other, acquired, out_dir=folder)
+                        self.assertEqual(len(list(Path(folder).glob("*_dseg.nii.gz"))), 2)
+                        self.assertEqual(len(list(Path(folder).glob("*_T1w.nii.gz"))), 1)
 
     def test_every_region_reaches_what_was_asked_for(self):
         done = self.both["parameters"]["Atrophy"]

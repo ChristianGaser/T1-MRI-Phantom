@@ -153,7 +153,7 @@ sub-01_space-MNI152NLin2009cAsym_res-0p5mm_desc-snr30Rf20T2_T1w.nii.gz
 - **In the space of the scan** (`grid="scan"`, and `"anatomy"` from an anatomy made on the scan) the names carry no `space`, and a `res` only where the voxels are not those of the scan (`sub-01_res-1mm_desc-...`), as `matlab/mri_simulate.m` names them. The world coordinates and their NIfTI code are those of the scan.
 - **In template space** (`grid="working"` and `"deepmriprep"`) the outputs are affinely registered to MNI152NLin2009cAsym. The registration scales the head, so lengths and volumes are those of the template and not of the subject; see [The grid of the anatomy](frontend.md#the-grid-of-the-anatomy). The voxels are 0.5 mm, or those of the acquisition with `resolution` and without `upsample`.
 - **Ground truth.** The fractions (`probseg`, 8 bit in steps of 1/255) are the ground truth. The label map (`dseg`, 16 bit in steps of 1/765) is a view of them, `CSF + 2 GM + 3 WM`: 2.5 is half GM and half WM. Read back, a pure voxel is 1 or 3 to within 1e-7, not exactly.
-- **Sidecar of the image.** `SimulationParameters` holds every setting, the seeds, the noise SD that was used, the tissue intensities, the volumes the cleanup corrected, what an atrophy reached, and for movement the pose of every block of k-space. `AnatomySpace` says where the anatomy was made; `VolumeMl` and `TissueChangeMl` are ml of that space, of the subject by default. `AffineVolumeScaling` is the volume of the head in template space over its volume in the scan.
+- **Sidecar of the image.** `Sources` names the scan as `bids:raw:...`; `raw` is the dataset of the scan, which `dataset_description.json` links to. `SimulationParameters` holds every setting, the seeds, the noise SD that was used, the tissue intensities, the volumes the cleanup corrected, what an atrophy reached, and for movement the pose of every block of k-space. `AnatomySpace` says where the anatomy was made; `VolumeMl` and `TissueChangeMl` are ml of that space, of the subject by default. `AffineVolumeScaling` is the volume of the head in template space over its volume in the scan.
 - **Atrophy.** The Jacobian determinant of the deformation is written as `..._jacobian.nii.gz`. It lies on the anatomy before the atrophy, not on the label map next to it; see [Atrophy](anatomy.md#atrophy).
 - **Bias field.** With `save_bias` the field is written as `..._desc-<tags of the image>Biasfield_T1w.nii.gz`.
 
@@ -174,7 +174,7 @@ The scheme is that of `matlab/mri_simulate.m`. The `desc` of the image holds the
 | `HammersMulti` | Atrophy of several regions |
 | `WmhFilled`, `WmhLabelled` | White matter hyperintensities filled, or white matter in the ground truth only |
 
-The names do not hold every setting: not the space of the anatomy, the options of the cleanup, the reach of an atrophy, the middle one of three thickness values, the regions of a `Multi`, or the output grid. `write` therefore refuses to replace a ground truth that was made with other settings or on another grid, because the images already in the folder would be left with a ground truth that is not theirs. Use another `out_dir` for such a run.
+The names do not hold every setting: not the space of the anatomy, the options of the cleanup, the reach and the tissues of an atrophy, the middle one of three thickness values, the regions of a `Multi`, the output grid, a bias field of its own for every scan (a seed of `None`, `scan` on the command line), the file of a stored field, or the single values of a dict for `motion` and `ringing`. `write` therefore refuses to replace a ground truth that was made with other settings or on another grid, because the images already in the folder would be left with a ground truth that is not theirs, and an image that was made with others, which would be lost. Use another `out_dir` for such a run. What is compared is in the sidecars (`GroundTruthSettings`, `ImageSettings`); files written without these entries are compared by their grid only.
 
 ## Command line
 
@@ -187,7 +187,7 @@ t1sim sub-01_T1w.nii.gz --thickness 2.5                             # a cortex o
 t1sim sub-*_T1w.nii.gz --space template --grid deepmriprep --resolution 1 --upsample --bias-type 2 scan   # training data
 ```
 
-`t1sim --help` lists the options of the command line; the dicts of `clean`, `motion` and `ringing` and the options `tissues` and `reach` of an atrophy are available from Python only. Several values of `--snr` or `--seed` give several images of one ground truth. Without the installed command: `python -m t1sim.simulate`.
+`t1sim --help` lists the options of the command line; the dicts of `clean`, `motion` and `ringing` and the options `tissues` and `reach` of an atrophy are available from Python only. Several values of `--snr` or `--seed` give several images of one ground truth. Wrong options are reported before the front end runs. A scan that fails is reported and the next one follows; the exit code is then 1. Without the installed command: `python -m t1sim.simulate`.
 
 ## How long it takes
 
