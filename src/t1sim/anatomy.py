@@ -51,6 +51,7 @@ from scipy.optimize import brentq
 from . import atlas
 from ._volume import (bounding_box, closing, dilate, distance, erode, grey_close, grid_voxel_size,
                       largest_component, smooth)
+from .frontend import label_from_fractions
 
 _CSF, _GM, _WM = 0, 1, 2
 
@@ -65,6 +66,14 @@ def _round(values: np.ndarray) -> np.ndarray:
 
 
 # ------------------------------------------------------------------- thickness
+def thickness_values(mm) -> np.ndarray:
+    """A thickness in mm as an array of one or three values, or an error."""
+    mm = np.atleast_1d(np.asarray(mm, dtype=np.float64))
+    if mm.size not in (1, 3) or np.any(mm <= 0):
+        raise ValueError("the thickness is one positive value in mm, or three (occipital, rest, frontal)")
+    return mm
+
+
 def thickness(fractions: np.ndarray, label: np.ndarray, regions_on_grid: np.ndarray,
               grid_affine: np.ndarray, mm, verbose: bool = False, return_rebuilt: bool = False) -> tuple:
     """Give the cortex a chosen thickness.
@@ -86,9 +95,7 @@ def thickness(fractions: np.ndarray, label: np.ndarray, regions_on_grid: np.ndar
         brain voxels, in the structures that are kept and deep in the white
         matter, have the fractions they had.
     """
-    mm = np.atleast_1d(np.asarray(mm, dtype=np.float64))
-    if mm.size not in (1, 3) or np.any(mm <= 0):
-        raise ValueError("the thickness is one positive value in mm, or three (occipital, rest, frontal)")
+    mm = thickness_values(mm)
     vx = grid_voxel_size(grid_affine)
     box = bounding_box(label > 0.5, int(np.ceil((mm.max() + 4) / vx.min())))
     frac0 = np.asarray(fractions[box], dtype=np.float32)
@@ -160,7 +167,7 @@ def thickness(fractions: np.ndarray, label: np.ndarray, regions_on_grid: np.ndar
                        / np.maximum(out[..., _WM] - frac0[..., _WM], np.finfo(np.float32).eps))
     out = out * (1 - core[..., None]) + frac0 * core[..., None]
 
-    new_label = out[..., 0] + 2 * out[..., 1] + 3 * out[..., 2]
+    new_label = label_from_fractions(out)
     # holes that are left inside the brain are CSF
     brain = new_label > 0.5
     holes = brain != closing(brain, 4.0, 1.0)
@@ -382,6 +389,19 @@ def _thinning_flow(fractions, label, roi, fine_vx, change, tissue_index, reach, 
     return backward_fine, forward_fine, jac_fine, achieved
 
 
+def check_atrophy(change: float, mode: str, tissues) -> list:
+    """The tissues of an :func:`atrophy` as indices of the fractions, or an error for options that do not exist."""
+    if not -0.5 <= change <= 0.5 or change == 0:
+        raise ValueError("change is a relative change between -0.5 and 0.5, and not 0")
+    if mode not in ("thinning", "volume"):
+        raise ValueError("mode is 'thinning' or 'volume'")
+    index = {"GM": _GM, "WM": _WM}
+    try:
+        return [index[t] for t in tissues]
+    except KeyError as exc:
+        raise ValueError(f"tissues are 'GM' and 'WM', not {exc}") from None
+
+
 def atrophy(fractions: np.ndarray, corrected: np.ndarray, grid_affine: np.ndarray,
             roi: np.ndarray, change: float, mode: str = "thinning", tissues=("GM",),
             reach: float = 10.0, resolution: float = 1.0, verbose: bool = False) -> dict:
@@ -432,15 +452,7 @@ def atrophy(fractions: np.ndarray, corrected: np.ndarray, grid_affine: np.ndarra
         in the fixed region afterwards differs from it, because tissue moves
         across its border.
     """
-    if not -0.5 <= change <= 0.5 or change == 0:
-        raise ValueError("change is a relative change between -0.5 and 0.5, and not 0")
-    if mode not in ("thinning", "volume"):
-        raise ValueError("mode is 'thinning' or 'volume'")
-    index = {"GM": _GM, "WM": _WM}
-    try:
-        tissue_index = [index[t] for t in tissues]
-    except KeyError as exc:
-        raise ValueError(f"tissues are 'GM' and 'WM', not {exc}") from None
+    tissue_index = check_atrophy(change, mode, tissues)
     fractions = np.asarray(fractions, dtype=np.float32)
     if not np.any(roi):
         raise ValueError("the region is empty")
@@ -449,9 +461,8 @@ def atrophy(fractions: np.ndarray, corrected: np.ndarray, grid_affine: np.ndarra
         disp, forward, jac, achieved = _volume_flow(fractions, roi, fine_vx, change, tissue_index,
                                                     reach, resolution, verbose)
     else:
-        label = fractions[..., 0] + 2 * fractions[..., 1] + 3 * fractions[..., 2]
-        disp, forward, jac, achieved = _thinning_flow(fractions, label, roi, fine_vx, change,
-                                                      tissue_index, reach, verbose)
+        disp, forward, jac, achieved = _thinning_flow(fractions, label_from_fractions(fractions), roi, fine_vx,
+                                                      change, tissue_index, reach, verbose)
     if jac.min() <= 0:
         raise RuntimeError("the deformation folds; choose a smaller change or a larger reach")
 
@@ -474,7 +485,7 @@ def atrophy(fractions: np.ndarray, corrected: np.ndarray, grid_affine: np.ndarra
         new_corrected[moved], grid + disp[sub], order=3, mode="nearest"), 0)
     return {
         "fractions": new_fractions,
-        "label": new_fractions[..., 0] + 2 * new_fractions[..., 1] + 3 * new_fractions[..., 2],
+        "label": label_from_fractions(new_fractions),
         "corrected": new_corrected,
         "jacobian": jac,
         "displacement": disp,

@@ -135,6 +135,15 @@ class TheGroundTruth(unittest.TestCase):
             sidecar = json.loads((Path(folder) / names["label"][1].replace(".nii.gz", ".json")).read_text())
             self.assertEqual(sidecar["GroundTruthSettings"]["Lesions"], "label")
 
+    def test_a_rebuilt_cortex_is_another_image(self):
+        """With a thickness the cortex is made without the lesions, so the two images of one name differ."""
+        keep, label = (self.truth(how, thickness=1.5) for how in ("keep", "label"))
+        self.assertFalse(np.array_equal(keep["ideal"], label["ideal"]))
+        with tempfile.TemporaryDirectory() as folder:
+            simulate.write(keep, simulate.acquire(keep, grid="working"), out_dir=folder)
+            with self.assertRaisesRegex(FileExistsError, "the image of .*Lesions"):
+                simulate.write(label, simulate.acquire(label, grid="working"), out_dir=folder)
+
 
 if __name__ == "__main__":
     unittest.main()

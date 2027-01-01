@@ -19,8 +19,8 @@ everything else that is not a letter or a digit is dropped.
 
 The names do not hold every setting (the strength of the cleanup, the reach
 of an atrophy, the output grid), so two simulations can ask for the same
-name.  :func:`t1sim.simulate.write` refuses to replace a ground truth that
-was made with other settings.
+name.  :func:`t1sim.simulate.write` refuses to replace a ground truth or an
+image that was made with other settings.
 """
 
 from __future__ import annotations
@@ -72,15 +72,23 @@ def strip_extension(name: str) -> str:
     return name
 
 
-def prefix(scan) -> str:
+def prefix(scan, replaced=()) -> str:
     """The entities of the input that the outputs keep.
 
     A ``_T1w`` suffix and a ``desc`` entity of the input are dropped; the
     whole name of an input that is not named after BIDS is kept.
+
+    Args:
+        scan: The input file.
+        replaced: Entities the name of the output gets anew, ``"space"`` or
+            ``"res"``: those of the input are dropped as well.
     """
     name = strip_extension(Path(str(scan)).name)
     if name.endswith("_T1w"):
-        return re.sub(r"_desc-[a-zA-Z0-9]+$", "", name[:-4])
+        name = name[:-4]
+        for entity in replaced:
+            name = re.sub(rf"_{entity}-[a-zA-Z0-9]+", "", name)
+        return re.sub(r"_desc-[a-zA-Z0-9]+$", "", name)
     return name
 
 
@@ -109,7 +117,9 @@ def output_folder(scan, derivatives: bool = True) -> tuple:
     Returns:
         ``(folder, pipeline_folder, source)``: the folder of the outputs, the
         folder of the pipeline (None without *derivatives*) and the BIDS URI
-        of the scan (empty if it is not inside a BIDS dataset).
+        of the scan in the dataset ``raw`` of
+        :func:`write_dataset_description` (empty if it is not inside a BIDS
+        dataset).
     """
     scan = Path(str(scan)).resolve()
     if not derivatives:
@@ -121,19 +131,26 @@ def output_folder(scan, derivatives: bool = True) -> tuple:
         root = Path(*parts[:subject])
         below = parts[subject:]
         return (root / "derivatives" / pipeline).joinpath(*below), root / "derivatives" / pipeline, \
-            "bids::" + "/".join(below + (scan.name,))
+            "bids:raw:" + "/".join(below + (scan.name,))
     pipeline_folder = scan.parent.parent / "derivatives" / pipeline
     return pipeline_folder / scan.parent.name, pipeline_folder, ""
 
 
-def write_dataset_description(pipeline_folder) -> None:
-    """The ``dataset_description.json`` a BIDS derivative needs, unless it is there."""
+def write_dataset_description(pipeline_folder, raw: bool = False) -> None:
+    """The ``dataset_description.json`` a BIDS derivative needs, unless it is there.
+
+    Args:
+        pipeline_folder: The folder of the pipeline (:func:`output_folder`).
+        raw: The scans are from the BIDS dataset the folder lies in, which
+            gets the name ``raw`` in the URIs of the sidecars.
+    """
     path = Path(pipeline_folder) / "dataset_description.json"
     if path.is_file():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"Name": Path(pipeline_folder).name, "BIDSVersion": "1.8.0",
-                                "DatasetType": "derivative", "GeneratedBy": [GENERATED_BY]}, indent=2))
+                                "DatasetType": "derivative", "GeneratedBy": [GENERATED_BY],
+                                **({"DatasetLinks": {"raw": "../.."}} if raw else {})}, indent=2))
 
 
 def as_json(value):

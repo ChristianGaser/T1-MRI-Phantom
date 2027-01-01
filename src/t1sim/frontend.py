@@ -94,8 +94,7 @@ def scan_grid(image_affine, image_shape, cover_affine, cover_shape, world, voxel
         millimetres of the scan, and its shape.
     """
     mat = np.asarray(image_affine, dtype=np.float64)
-    zooms = np.sqrt((mat[:3, :3] ** 2).sum(0))
-    step = voxel / zooms                                  # scan voxels per fine voxel
+    step = voxel / grid_voxel_size(mat)                   # scan voxels per fine voxel
     linear = mat[:3, :3] @ np.diag(step)                  # a fine voxel along the axes of the scan, in mm
     u, _, vt = np.linalg.svd(linear / voxel)
     if not np.allclose(u @ vt, linear / voxel, atol=1e-6):

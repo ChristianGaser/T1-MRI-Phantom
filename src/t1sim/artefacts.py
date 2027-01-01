@@ -33,7 +33,7 @@ import numpy as np
 from scipy import fft as sp_fft
 from scipy import ndimage
 
-from ._volume import smooth, voxel_size
+from ._volume import grid_voxel_size, smooth, voxel_size
 
 #: Smoothness of a simulated bias field: FWHM in mm of its final smoothing.
 BIAS_FWHM_MM = 15.0
@@ -125,6 +125,19 @@ def simulated_bias_field(shape, vx, percent: float = 30.0, strength: int = 2,
     return (1 + field - field.mean()).astype(np.float32)
 
 
+def bias_field_file(name, folder=None) -> Path:
+    """The file of a predefined bias field, or an error; the arguments are those of :func:`template_bias_field`."""
+    path = Path(str(name))
+    if not path.is_file():
+        folder = Path(folder) if folder is not None else Path(__file__).resolve().parents[2] / "matlab"
+        path = folder / f"rf100_{name}.nii"
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"The bias field '{name}' was not found: {path} does not exist.  The predefined "
+                "fields are part of the repository (matlab/rf100_A.nii, _B, _C).")
+    return path
+
+
 def template_bias_field(name, iy: np.ndarray, template_mat: np.ndarray,
                         percent: float = 30.0, folder=None) -> np.ndarray:
     """One of the predefined bias fields ``A``, ``B`` or ``C``, on the working grid.
@@ -154,14 +167,7 @@ def template_bias_field(name, iy: np.ndarray, template_mat: np.ndarray,
     from . import atlas
     from ._volume import nearest_index
 
-    path = Path(str(name))
-    if not path.is_file():
-        folder = Path(folder) if folder is not None else Path(__file__).resolve().parents[2] / "matlab"
-        path = folder / f"rf100_{name}.nii"
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"The bias field '{name}' was not found: {path} does not exist.  The predefined "
-                "fields are part of the repository (matlab/rf100_A.nii, _B, _C).")
+    path = bias_field_file(name, folder)
     stored = nib.load(path)
     stored = nib.Nifti1Image(_repair_edges(np.asarray(stored.dataobj, dtype=np.float32)), stored.affine)
     field = atlas.to_grid(stored, iy, template_mat, order=1, fill=np.nan)
@@ -334,7 +340,7 @@ class Acquisition:
     def __init__(self, shape, affine, voxel):
         self.fine_shape = tuple(int(n) for n in shape)
         self.fine_affine = np.asarray(affine, dtype=np.float64)
-        self.fine_voxel = np.sqrt((self.fine_affine[:3, :3] ** 2).sum(0))
+        self.fine_voxel = grid_voxel_size(self.fine_affine)
         self.voxel = voxel_size(voxel)
         self.ratio = self.voxel / self.fine_voxel
         extent = np.array(self.fine_shape) * self.fine_voxel
@@ -462,7 +468,7 @@ class ObliqueAcquisition:
         self.affine = np.asarray(target_affine, dtype=np.float64)
         if len(self.shape) != 3 or len(self.fine_shape) != 3:
             raise ValueError("both grids have three dimensions")
-        self.voxel = np.sqrt((self.affine[:3, :3] ** 2).sum(0))
+        self.voxel = grid_voxel_size(self.affine)
         to_fine = np.linalg.solve(self.fine_affine, self.affine)
         self.linear, self.offset = to_fine[:3, :3].copy(), to_fine[:3, 3].copy()
 
