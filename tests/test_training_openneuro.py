@@ -124,6 +124,16 @@ class TrainingList(unittest.TestCase):
         sexes = collections.Counter(r["sex"] for r in rows)
         self.assertLess(abs(sexes["f"] - sexes["m"]), 0.4 * len(rows))
 
+    def test_a_checked_scan_is_always_drawn(self):
+        """What an expert kept is in the list, and does not take the place of the strongest atrophy."""
+        table = [{**row(f"ds00{d:04d}", f"sub-{i:02d}"), "md5": f"{d}-{i}", "age": 70, "sex": "f", "edge": 1.0 if i == 7 else 0.8,
+                  "tiv_ml": 1400, "csf_share": 0.1 + 0.01 * i, "ventricles_ml": 20, "contrast": 0.3, "cnr": 9,
+                  "checked": "yes" if i in (0, 7) else ""} for d in range(4) for i in range(12)]
+        rows = self.select(table, [], {60: 16}, atrophied=4)
+        names = {f"{r['ds']}/{r['subject']}" for r in rows}
+        self.assertEqual(len(rows), 16)
+        self.assertLessEqual({f"ds00{d:04d}/sub-{i:02d}" for d in range(4) for i in (0, 7, 11)}, names)
+
     def test_a_scan_less_changes_little(self):
         """What is taken out is replaced, and the rest of the list stays."""
         table = [{**row(f"ds00{d:04d}", f"sub-{i:02d}"), "md5": f"{d}-{i}", "age": 20 + 5 * (i % 10), "sex": "fm"[i % 2],

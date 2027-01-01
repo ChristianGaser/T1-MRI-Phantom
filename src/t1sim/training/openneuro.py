@@ -46,7 +46,8 @@ EXCLUSIONS = Path(__file__).with_name("exclude.txt")
 BUCKET = "https://s3.amazonaws.com/openneuro.org/"
 
 COLUMNS = ("filename", "ds", "subject", "t1", "age", "sex", "diagnosis", "edge", "volume", "field", "vendor", "tiv_ml",
-           "csf_share", "ventricles_ml", "atrophy_by", "noise", "contrast", "cnr", "bytes", "md5", "split")
+           "csf_share", "ventricles_ml", "atrophy_by", "noise", "contrast", "cnr", "checked", "bytes", "md5",
+           "split")
 
 #: Scans per age group of the list (lower limit in years -> number).  OpenNeuro
 #: holds mostly people in their twenties; the shape of the brain differs more
@@ -176,8 +177,8 @@ def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = 
            held_out: float = 0.1, seed: int = 1) -> list:
     """Draw a training list from the measured candidates.
 
-    First come the scans with the strongest atrophy, whatever their age or
-    diagnosis.  Every age group is then filled up, with voxels below 0.9 mm
+    First come the scans an expert has looked at and kept (``checked``), then
+    those with the strongest atrophy, whatever their age or diagnosis.  Every age group is then filled up, with voxels below 0.9 mm
     first and the others only where those run out, from all of its datasets in
     turn, so that no scanner dominates, and from both sexes in turn.
 
@@ -224,9 +225,14 @@ def select(candidates=None, exclude=None, quotas: dict = None, atrophied: int = 
         left[group(row)] -= 1
         return True
 
+    for row in rows:
+        if row.get("checked"):
+            take(row)
+    strongest = 0
     for row in sorted(rows, key=atrophy_of, reverse=True):
-        if len(chosen) < atrophied and take(row):
-            rows.remove(row)
+        if strongest < atrophied and (row in chosen or take(row)):
+            strongest += 1
+    rows = [row for row in rows if row not in chosen]
     # the group with the fewest scans to choose from goes first
     for low in sorted(quotas, key=lambda low: sum(group(row) == low for row in rows) / quotas[low]):
         for fine in (True, False):

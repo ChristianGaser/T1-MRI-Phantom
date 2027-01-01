@@ -26,7 +26,7 @@ For training pairs as files, for the scripts of deepmriprep-train, see [Training
 
 | Part | Module | Does |
 | --- | --- | --- |
-| Training list | `openneuro` | [484 scans of 119 OpenNeuro datasets](#the-training-list): exclusions, download, checksums |
+| Training list | `openneuro` | [484 scans of 116 OpenNeuro datasets](#the-training-list): exclusions, download, checksums |
 | Bank | `bank` | Runs the front end once per scan and stores the anatomy, 64 MB each |
 | Generator | `generator`, `contrast`, `augment` | An anatomy and a seed become an image and its exact target |
 | Tasks | `tasks` | Cuts and scales the image as libCAT does before every network |
@@ -122,25 +122,26 @@ Most brains on OpenNeuro are young and healthy. Of the 685 scans deepmriprep was
 | 13 to 19 | 60 | 58 | 40 | 40 |
 | 20 to 29 | 72 | 70 | 72 | 70 |
 | 30 to 44 | 57 | 55 | 57 | 55 |
-| 45 to 59 | 71 | 41 | 65 | 41 |
-| 60 to 74 | 213 | 180 | 90 | 86 |
-| 75 and more | 352 | 25 | 90 | 13 |
-| All | 926 | 449 | 484 | 325 |
+| 45 to 59 | 70 | 41 | 65 | 41 |
+| 60 to 74 | 212 | 179 | 90 | 86 |
+| 75 and more | 370 | 27 | 90 | 14 |
+| All | 942 | 450 | 484 | 326 |
 
-- **Atrophy comes first.** 80 scans are those with the strongest atrophy of all candidates, whatever the age or diagnosis: the share of CSF in the brain plus that of the ventricles. Half of them have ventricles of more than 84 ml, the largest 147 ml.
+- **Atrophy comes first.** 80 scans are those with the strongest atrophy of all candidates, whatever the age or diagnosis, with at most 16 of one dataset: the share of CSF in the brain plus that of the ventricles. Half of them have ventricles of more than 84 ml, the largest 147 ml.
 - **Voxels below 0.9 mm are preferred**, and 1 mm is the coarsest. Small children and very old people were hardly ever scanned finer than 1 mm.
 - **Quality.** The contrast between GM and WM is at least 5.5 times the noise, and the field at most 3 T: of two 7 T scans that were segmented, one had lost so much signal in the temporal lobes and the cerebellum that white matter became CSF. The whole brain is in the image, and the head is there.
 - **Left out:** stroke, tumours, brain injury, epilepsy surgery, multiple sclerosis, the validation data, copies of other datasets, computed or filtered images, and MP2RAGE images with noise around the head. A first look at two slices of every candidate took out another 25, one of them with a large cyst.
-- **Local gaps filled with CSF are left out, too**, because they point to an old infarct and not to atrophy. Every brain was brought into the space of the template. Two measures were compared with brains of the same age group (below 45, or from 45 on) and a similar amount of CSF, and with the other side of the same brain: the CSF around a place, and the width of the CSF space it lies in. Every scan of the list was then looked at in 12 slices. This took out 39 brains with a clear or doubtful gap or another abnormality, 46 more by the measure alone, and 6 for artefacts, bias or a cropped brain.
-- **Held out** are 49 scans of 12 datasets, with children, old people and atrophy among them. Datasets of one laboratory that may share people are on the same side.
+- **Local gaps filled with CSF are left out, too**, because they point to an old infarct and not to atrophy. Every brain was brought into the space of the template. Two measures were compared with brains of the same age group (below 45, or from 45 on) and a similar amount of CSF, and with the other side of the same brain: the CSF around a place, and the width of the CSF space it lies in. Every scan of the list was then looked at in 12 slices. This took out 39 brains with a clear or doubtful gap or another abnormality, 25 more by the measure alone, and 6 for artefacts, bias or a cropped brain.
+- **Borderline brains were checked by the maintainer**, 61 of them. 5 were taken out. The 56 others are marked in `checked` and are drawn before all others.
+- **Held out** are 50 scans of 11 datasets, with children, old people and atrophy among them. Datasets of one laboratory that may share people are on the same side.
 
 **Upgrading an existing bank:** Build this revised list into a new, empty bank directory using `t1sim-train bank --bank <new-directory>` with your usual scan and exclusion options, and use that directory for preview and training. Reusing the old directory does not update completed anatomies' splits or remove scans excluded from the new list, so it can mix training and validation datasets.
 
 What the list does not have:
 
-- **Dementia is rare.** OpenNeuro has T1w scans of two people with a diagnosis of Alzheimer's disease; one is in the list, with 9 people with mild cognitive impairment. The atrophy is mostly that of old age, Parkinson's disease and ataxia. Scans of your own close the gap: `t1sim-train bank <scans> --bank data/bank --exclude <your validation data>`.
+- **Dementia is rare.** OpenNeuro has T1w scans of two people with a diagnosis of Alzheimer's disease; one is in the list, with 10 people with mild cognitive impairment. The atrophy is mostly that of old age, Parkinson's disease and ataxia. Scans of your own close the gap: `t1sim-train bank <scans> --bank data/bank --exclude <your validation data>`.
 - **Infarcts can still be among the scans.** A first version of the list had three that two slices per brain did not show. The measures rank those three 9th, 65th and 172nd of 1064 scans, so they sort the brains for a look and do not decide. Small infarcts in the white matter and the basal ganglia are not searched for.
-- **Atrophy is measured for some scans and estimated for others.** `atrophy_by` says which: `segmentation` for 101 candidates, `estimate` for 542 more from 45 years on, from the intensities in the space of the template. In brains with both, the estimate explains 90% of the variance (129 brains, each left out of its own fit); its error is 0.021, where the 80 strongest range from 0.36 to 0.48. People below 45 have neither unless a first look found atrophy.
+- **Atrophy is measured for some scans and estimated for others.** `atrophy_by` says which: `segmentation` for 99 candidates, `estimate` for 560 more from 45 years on, from the intensities in the space of the template. In brains with both, the estimate explains 90% of the variance (129 brains, each left out of its own fit); its error is 0.021, where the 80 strongest range from 0.36 to 0.48. People below 45 have neither unless a first look found atrophy.
 
 `openneuro_candidates.csv` has all measurements. Another list, with more atrophy for example, is drawn from it with:
 
@@ -152,12 +153,12 @@ t1sim-train list --atrophied 120 --per-dataset 20 --out my_list.csv
 
 **A step is one update of the weights from one new image.** There is no fixed set of augmented images. Every image is simulated for its step, from the next anatomy in a shuffled order, with a contrast, deformation, bias field, resolution and noise of its own, and never used again. For `patches` a step is one simulated volume, of which 4 patches give 4 updates.
 
-| Task | Steps | Images per anatomy, for 435 | Operations per update | Loaded from memory | CPU time per image |
+| Task | Steps | Images per anatomy, for 434 | Operations per update | Loaded from memory | CPU time per image |
 | --- | --- | --- | --- | --- | --- |
 | `box` | 20000 | 46 | 27 billion | 0.02 TB | 0.6 s |
 | `brain` | 20000 | 46 | 215 billion | 0.13 TB | 3.8 s |
 | `coarse_half` | 40000 | 92 | 329 billion | 0.17 TB | 0.6 s |
-| `coarse` | 15000 | 34 | 2630 billion | 1.33 TB | 7.1 s |
+| `coarse` | 15000 | 35 | 2630 billion | 1.33 TB | 7.1 s |
 | `patches` | 10000, 4 updates each | 23 | 432 billion | 0.22 TB | 14 s |
 
 The time of a run is the steps times the larger of two times: that of the updates on the GPU, which `t1sim-train benchmark` measures, and the CPU time per image divided by the number of workers. The CPU times are those of one core of a server; the log of a run has the real ones. The network that sees the most is the slowest by far: the volume of `coarse` has 6 times as many voxels as a patch.

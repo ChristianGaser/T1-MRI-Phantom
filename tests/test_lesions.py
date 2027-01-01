@@ -1,5 +1,6 @@
 """White matter hyperintensities: which dark places are found, and what becomes of them."""
 
+import importlib.util
 import json
 import sys
 import tempfile
@@ -24,13 +25,8 @@ def brain():
     label[nucleus], regions[nucleus] = 2.2, 57
     return label.astype(np.float32), regions, (x, y, z), radius
 
-try:
-    import cat_surf  # noqa: F401
-     HAVE_CAT_SURF = True
-except ImportError:
-    HAVE_CAT_SURF = False
-@unittest.skipUnless(HAVE_CAT_SURF, "cat_surf is needed for lesion detection")
- 
+
+@unittest.skipUnless(importlib.util.find_spec("cat_surf"), "cat_surf is needed for lesion detection")
 class Detection(unittest.TestCase):
     def setUp(self):
         self.label, self.regions, self.at, self.radius = brain()
@@ -135,9 +131,10 @@ class TheGroundTruth(unittest.TestCase):
                 truth = self.truth(how)
                 files = simulate.write(truth, simulate.acquire(truth, snr=40, grid="working"), out_dir=folder)
                 names[how] = (files["T1w"].name, files["dseg"].name)
-            self.assertEqual(names["keep"][0], names["label"][0])         # one image, two ground truths
+            self.assertEqual(len({image for image, _ in names.values()}), 3)
             self.assertEqual(len({dseg for _, dseg in names.values()}), 3)
             self.assertIn("WmhFilled", names["fill"][0])
+            self.assertIn("WmhLabelled", names["label"][0])
             sidecar = json.loads((Path(folder) / names["label"][1].replace(".nii.gz", ".json")).read_text())
             self.assertEqual(sidecar["GroundTruthSettings"]["Lesions"], "label")
 

@@ -172,7 +172,7 @@ The scheme is that of `matlab/mri_simulate.m`. The `desc` of the image holds the
 | `Thickness25mm`, `Thickness15to25mm` | Cortical thickness of 2.5 mm; three values from 1.5 to 2.5 mm |
 | `HammersRoi28Thin10`, `HammersRoi28Vol10`, `HammersRoi28ThinPlus10` | Atrophy of region 28 by 10%, thinning or volume; a gain of 10% |
 | `HammersMulti` | Atrophy of several regions |
-| `WmhFilled`, `WmhLabelled` | White matter hyperintensities filled, or white matter in the ground truth only, which the name of the image does not say |
+| `WmhFilled`, `WmhLabelled` | White matter hyperintensities filled, or white matter in the ground truth only |
 
 The names do not hold every setting: not the space of the anatomy, the options of the cleanup, the reach of an atrophy, the middle one of three thickness values, the regions of a `Multi`, or the output grid. `write` therefore refuses to replace a ground truth that was made with other settings or on another grid, because the images already in the folder would be left with a ground truth that is not theirs. Use another `out_dir` for such a run.
 
