@@ -19,7 +19,7 @@ everything else that is not a letter or a digit is dropped.
 
 The names do not hold every setting (the strength of the cleanup, the reach
 of an atrophy, the output grid), so two simulations can ask for the same
-name.  :func:`t1sim.simulate.write` refuses to replace a ground truth or an
+name.  :func:`t1sim.output.write` refuses to replace a ground truth or an
 image that was made with other settings.
 """
 
@@ -158,11 +158,15 @@ def as_json(value):
     return json.loads(json.dumps(_plain(value)))
 
 
+def sidecar_path(image_path) -> Path:
+    """The JSON sidecar that belongs to an image."""
+    return Path(strip_extension(str(image_path)) + ".json")
+
+
 def read_sidecar(image_path):
     """The JSON sidecar of an image as a dict, or None if there is none that can be read."""
-    path = Path(strip_extension(str(image_path)) + ".json")
     try:
-        return json.loads(path.read_text())
+        return json.loads(sidecar_path(image_path).read_text())
     except (OSError, ValueError):
         return None
 
@@ -181,8 +185,8 @@ def _plain(value):
 
 
 def write_sidecar(image_path, content: dict) -> Path:
-    """The JSON sidecar of an image."""
-    path = Path(strip_extension(str(image_path)) + ".json")
+    """Write the JSON sidecar of an image."""
+    path = sidecar_path(image_path)
     path.write_text(json.dumps(_plain(content), indent=2))
     return path
 

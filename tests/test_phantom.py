@@ -31,6 +31,7 @@ if str(_SRC) not in sys.path:
 
 import t1sim  # noqa: E402
 from t1sim import phantom  # noqa: E402
+from t1sim.phantom import build, evaluate  # noqa: E402
 
 #: A folded sphere that 40 voxels of 1 mm hold, with folds that 1 mm resolves:
 #: the phantom for everything that is about accuracy.
@@ -243,10 +244,10 @@ class TestTheConstruction(unittest.TestCase):
         obj = ((index * [7, 11, 13]).sum(axis=1) % 17 == 0).reshape(9, 10, 11)
         inside = index[obj.ravel()]
         brute = np.sqrt(((index[:, None, :] - inside[None, :, :]) ** 2).sum(axis=-1)).min(axis=1)
-        dist = phantom._distance_to(obj, 0.4)
+        dist = build.distance_to(obj, 0.4)
         self.assertEqual(dist.dtype, np.float32)
         np.testing.assert_allclose(dist.ravel(), 0.4 * brute, rtol=1e-6)
-        self.assertTrue(np.isinf(phantom._distance_to(np.zeros((3, 3, 3), bool), 1.0)).all())
+        self.assertTrue(np.isinf(build.distance_to(np.zeros((3, 3, 3), bool), 1.0)).all())
 
 
 class TestTheFiles(unittest.TestCase):
@@ -348,7 +349,7 @@ class TestTheEvaluation(unittest.TestCase):
         cls.result = phantom.evaluate_phantom(cls.label, cls.info, pbt=False)
 
     def test_the_statistics_follow_the_matlab_conventions(self):
-        stats = phantom._stats([4.0, 1.0, np.nan, 3.0, 2.0, np.inf], 2.0)
+        stats = evaluate._stats([4.0, 1.0, np.nan, 3.0, 2.0, np.inf], 2.0)
         self.assertEqual(stats["n"], 4)
         self.assertEqual(stats["mean"], 2.5)
         self.assertEqual(stats["bias"], 0.5)
@@ -356,8 +357,8 @@ class TestTheEvaluation(unittest.TestCase):
         self.assertEqual((stats["median"], stats["p5"], stats["p95"]), (2.0, 1.0, 4.0))
         self.assertAlmostEqual(stats["sd"], np.sqrt(5 / 3))
         self.assertAlmostEqual(stats["rmse"], np.sqrt(1.5))
-        self.assertEqual(phantom._stats([3.0], 2.0)["sd"], 0.0)
-        empty = phantom._stats([np.nan], 2.0)
+        self.assertEqual(evaluate._stats([3.0], 2.0)["sd"], 0.0)
+        empty = evaluate._stats([np.nan], 2.0)
         self.assertEqual(empty["n"], 0)
         self.assertTrue(all(np.isnan(empty[key]) for key in empty if key != "n"))
 
@@ -365,7 +366,7 @@ class TestTheEvaluation(unittest.TestCase):
         x, y, z = np.meshgrid(np.arange(5.0), np.arange(6.0), np.arange(7.0), indexing="ij")
         volume = (10 + 2 * x - y + 0.5 * z).astype(np.float32)
         for ss in (1, 3, 5):
-            fine = phantom._upsample(volume, ss)
+            fine = evaluate._upsample(volume, ss)
             half = (ss - 1) // 2
             self.assertEqual(fine.shape, (5 * ss, 6 * ss, 7 * ss))
             np.testing.assert_array_equal(fine[half::ss, half::ss, half::ss], volume)
@@ -445,7 +446,7 @@ class TestTheEvaluation(unittest.TestCase):
     def test_the_report_names_what_was_measured(self):
         result = phantom.evaluate_phantom(self.label, self.info,
                                           thickness_map=np.full(self.label.shape, 2.1, np.float32))
-        report = phantom._report(result)
+        report = evaluate._report(result)
         for text in ("Known thickness 2.000 mm", "geometry: WM surf -> GM/CSF surf",
                      "thickness map, all GM", "buried sulcus", "reference", "error"):
             self.assertIn(text, report)
