@@ -230,7 +230,7 @@ TASKS = {task.name: task for task in (
     Task("brain", ("brain_extraction_model",), "bet", "brain", None, {"arch": "linknet3d"},
          (1, BRAIN_SIZE, BRAIN_SIZE, BRAIN_SIZE), "brain", prepare_brain, 20000, _EXTRACTION),
     Task("coarse_half", (), "seg", "label", None, {"arch": "unet3d", "n_in": 1},
-         (1, *(n // 2 for n in COARSE)), "label", prepare_segmentation, 20000, _SEGMENTATION, factor=3),
+         (1, *(n // 2 for n in COARSE)), "label", prepare_segmentation, 40000, _SEGMENTATION, factor=3),
     Task("coarse", ("segmentation_model",), "seg", "label", COARSE, {"arch": "unet3d", "n_in": 1},
          (1, *COARSE), "label", prepare_segmentation, 15000, _SEGMENTATION),
     # A step is a volume here, with several updates.  libCAT corrects the bias field between the coarse

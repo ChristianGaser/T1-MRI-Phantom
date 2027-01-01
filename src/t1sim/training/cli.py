@@ -178,7 +178,7 @@ def _parser() -> argparse.ArgumentParser:
         for name, kind, text in (
                 ("steps", int, "updates of the run; patches: volumes"), ("batch", int, "samples per update"),
                 ("lr", float, "largest learning rate"), ("init", str, "run or network file to start from"),
-                ("coarse", str, "patches: network file of the coarse network"),
+                ("coarse", str, "patches: run of the coarse network, or its file"),
                 ("per-volume", int, "patches: patches of one volume"),
                 ("seed", int, "seed of the run"), ("workers", int, "processes that make samples"),
                 ("validate", int, "steps between validations"), ("save", int, "steps between checkpoints"),
