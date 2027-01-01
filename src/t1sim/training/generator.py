@@ -358,7 +358,7 @@ class Generator:
         labels = meta["labels"]
         own = [name for i, name in enumerate(meta["tissues"]) if name not in self.tissues and labels[i] not in labels[:i]]
         return [*own, *self.tissues]
-        
+
     def __call__(self, anatomy: Anatomy, seed) -> State:
         """One sample.
 

@@ -254,6 +254,15 @@ class Extending(unittest.TestCase):
         self.assertEqual(generator.Generator(plain(), target="tissues", tissues=tissues)(toy, 2).target.shape[0], 4)
         np.testing.assert_array_equal(toy.tissues, before)                               # the bank is not changed
 
+    def test_every_anatomy_has_its_tissues_in_one_order(self):
+        """Whether the bank has one of the configured tissues or not: a class is the same channel in every sample."""
+        toy = anatomy()
+        tissues = {name: {"label": 3.0, "ranges": self.RANGES} for name in ("tumour", "WMH")}
+        classes = generator.Generator(plain(), target="tissues", tissues=tissues)
+        with_one = toy.with_tissue("WMH", 3.0, np.zeros(toy.shape))
+        for meta in (toy.meta, with_one.meta):
+            self.assertEqual(classes.names(meta), ["CSF", "GM", "WM", "tumour", "WMH"])
+
     def test_the_hyperintensities_of_a_bank(self):
         """They need no settings, and are white matter in a target of three classes."""
         toy = anatomy()
