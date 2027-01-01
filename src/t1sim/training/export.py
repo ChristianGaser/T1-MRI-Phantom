@@ -54,6 +54,9 @@ def export(checkpoints, folder) -> list:
         checkpoint = checkpoint / "best.safetensors" if checkpoint.is_dir() else checkpoint
         found, header = networks_of(checkpoint)
         task = tasks.TASKS[header["settings"]["task"]]
+        if not task.networks:
+            raise ValueError(f"{checkpoint} is of the task {task.name}, which trains no network of T1Prep: go on from "
+                             "it with --init")
         if header["settings"]["output"] != "label":
             raise ValueError(f"{checkpoint} answers with classes; T1Prep has no use for such a network yet")
         for name, weights in found.items():

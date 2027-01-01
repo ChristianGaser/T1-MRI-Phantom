@@ -31,6 +31,7 @@ import os
 import shutil
 import signal
 import time
+import zlib
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -54,6 +55,16 @@ VALIDATION = {
 VALIDATION_CONTRASTS = ("scan", "t2w", "flair")
 
 
+def default_workers() -> int:
+    """Half the processors, 8 at most, and no more than fit into half the memory with 3 GB each."""
+    count = min(8, (os.cpu_count() or 2) // 2)
+    try:
+        count = min(count, int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2 / 3e9))
+    except (AttributeError, OSError, ValueError):       # a system that does not say
+        count = min(count, 4)
+    return max(1, count)
+
+
 @dataclass
 class Settings:
     """What a run is.
@@ -67,11 +78,12 @@ class Settings:
         lr: Largest learning rate.  It rises over the first 5% of the steps
             and falls to a hundredth of it as a cosine.
         config: Augmentations, over those of the task.
-        init: Network files of T1Prep to start from: one file, or for
-            ``patches`` also a folder with all 18.  None starts anew, and the
-            patches from the coarse network, which knows the contrasts already.
-        coarse: For ``patches``: the network file of the coarse network, whose
-            label map is the second input.
+        init: What to start from: the folder of a run, whose best state is
+            taken, a network file of T1Prep, or for ``patches`` also a folder
+            with all 18.  None starts anew, and the patches from the coarse
+            network, which knows the contrasts already.
+        coarse: For ``patches``: the coarse network, whose label map is the
+            second input: the folder of its run, or a network file.
         per_volume: For ``patches``: patches of one volume, each an update.
         specialise: For ``patches``: train 18 networks, each on its own places;
             False: one network for all places.
@@ -80,7 +92,8 @@ class Settings:
         tissues: Tissues besides those of the bank, see
             :class:`t1sim.training.generator.Generator`.
         seed: Seed of the run.
-        workers: Processes that make samples.
+        workers: Processes that make samples; 0: this one; None: as many as
+            :func:`default_workers` finds room for.
         validate, save: Steps between two validations and two checkpoints.
         cases: Anatomies per validation group.
         device: Device of tinygrad; None for its default, the GPU.
@@ -102,7 +115,7 @@ class Settings:
     output: str = "label"
     tissues: dict = field(default_factory=dict)
     seed: int = 1
-    workers: int = 4
+    workers: int = None
     validate: int = 2000
     save: int = 250
     cases: int = 6
@@ -113,6 +126,8 @@ class Settings:
     def __post_init__(self):
         if self.steps == 0 and self.task in tasks.TASKS:
             self.steps = tasks.TASKS[self.task].steps
+        if self.workers is None:
+            self.workers = default_workers()
 
     def check(self) -> None:
         """Raise an error for what does not go together."""
@@ -122,15 +137,15 @@ class Settings:
             raise ValueError("steps, batch and per_volume are at least 1")
         if self.task == "patches":
             if not self.coarse:
-                raise ValueError("the patch networks see the label map of the coarse network: coarse names its file")
+                raise ValueError("the patch networks see the label map of the coarse network: coarse names its run")
             if self.batch != 1:
                 raise ValueError("batch is not for the patches, of which every volume gives several")
         if self.precision not in ("half", "single"):
             raise ValueError("precision is 'half' or 'single'")
         if self.output not in ("label", "tissues"):
             raise ValueError("output is 'label' or 'tissues'")
-        if self.output == "tissues" and self.task != "coarse":
-            raise ValueError("classes of tissues are there for the coarse task")
+        if self.output == "tissues" and not self.task.startswith("coarse"):
+            raise ValueError("classes of tissues are there for the coarse tasks")
 
 
 def setup(settings: Settings, meta: dict, config: dict = None) -> tuple:
@@ -154,7 +169,8 @@ def setup(settings: Settings, meta: dict, config: dict = None) -> tuple:
 class Samples:
     """The samples of a run: number *i* is always the same one.
 
-    Every anatomy is used once before one is used again.
+    Every anatomy is used once before one is used again.  The task is part of
+    the seed: a run that goes on from that of another task sees new images.
     """
 
     def __init__(self, settings: Settings, files: list, config: dict = None, first: int = 0, count: int = None):
@@ -162,6 +178,7 @@ class Samples:
         self.count = settings.steps * settings.batch - first if count is None else count
         self.generator, self.prepare, _, _ = setup(settings, bank.read_meta(files[0]), config)
         self._kept = (None, None)
+        self.seed = [settings.seed, zlib.crc32(settings.task.encode())]
 
     def __len__(self) -> int:
         return self.count
@@ -169,17 +186,17 @@ class Samples:
     def anatomy_of(self, number: int) -> str:
         """The file of the anatomy of sample *number*."""
         turn, place = divmod(number, len(self.files))
-        order = np.random.default_rng([self.settings.seed, turn]).permutation(len(self.files))
+        order = np.random.default_rng([*self.seed, turn]).permutation(len(self.files))
         return self.files[order[place]]
 
     def __getitem__(self, i: int) -> tuple:
         number = self.first + i
-        return self.make(self.anatomy_of(number), [self.settings.seed, number])
+        return self.make(self.anatomy_of(number), [*self.seed, number])
 
     def make(self, path: str, seed: list) -> tuple:
         """Input and answer of one sample, (C, X, Y, Z) float32 each."""
         if self._kept[0] != path:
-            self._kept = (path, bank.Anatomy.load(path))
+            self._kept = (path, bank.Anatomy.load(path, tasks.TASKS[self.settings.task].factor))
         failure = None
         for attempt in range(3):            # a draw can leave nothing to see: another one instead of the end of a run
             try:
@@ -322,8 +339,9 @@ class _Patches:
     """The patch networks at work: the coarse label map as second input, and 1 or 18 states of one engine."""
 
     def __init__(self, settings: Settings, engine):
-        arch, weights = networks.read(settings.coarse)
-        self.coarse = Engine(arch, weights, "label", settings.device)
+        coarse = tasks.TASKS["coarse"]
+        self.coarse = Engine(coarse.network["arch"], weights_at(settings.coarse, "coarse")[0], coarse.loss,
+                             settings.device)
         self.engine, self.specialise = engine, settings.specialise
         self.states, self.active = {}, None
 
@@ -439,20 +457,35 @@ def _append(path: Path, row: dict) -> None:
         writer.writerow(row)
 
 
+def weights_at(path, task: str) -> dict:
+    """Weights by network number of what a run has trained, or T1Prep has.
+
+    Args:
+        path: The folder of a run (its best state), a checkpoint, a network file
+            of T1Prep, or a folder of those, of which the ones of *task* are
+            taken.
+        task: One of :data:`t1sim.training.tasks.TASKS`.
+    """
+    path = Path(path)
+    state = path / "best.safetensors" if path.is_dir() else path
+    if state.is_file() and state.name in ("best.safetensors", "last.safetensors"):
+        return {i: {k[len("weights/"):]: v for k, v in of.items() if k.startswith("weights/")}
+                for i, of in load_state(state)[0].items()}
+    if path.is_dir():
+        return {i: networks.read(path / f"{name}.safetensors")[1] for i, name in enumerate(tasks.TASKS[task].networks)}
+    return {0: networks.read(path)[1]}
+
+
 def _start_weights(settings: Settings, options: dict) -> dict:
     """Weights by network number at the start of a run: new ones, or those of ``init``."""
     init = settings.init or settings.coarse
     if not init:
         return {0: networks.new(seed=settings.seed, **options)}
-    path, wanted = Path(init), networks.new(seed=0, **options)
-    files = {0: path}
-    if path.is_dir():
-        files = {i: path / f"{name}.safetensors" for i, name in enumerate(tasks.TASKS[settings.task].networks)}
-    out = {}
-    for i, file in files.items():
-        weights = networks.with_inputs(networks.read(file)[1], options.get("n_in", 1))
+    wanted, out = networks.new(seed=0, **options), {}
+    for i, weights in weights_at(init, settings.task).items():
+        weights = networks.with_inputs(weights, options.get("n_in", 1))
         if {k: v.shape for k, v in weights.items()} != {k: v.shape for k, v in wanted.items()}:
-            raise ValueError(f"{file} does not hold a network for the task {settings.task}")
+            raise ValueError(f"{init} does not hold a network for the task {settings.task}")
         out[i] = weights
     return out
 

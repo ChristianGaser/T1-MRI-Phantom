@@ -84,7 +84,8 @@ def _convolution(apply, adjoint):
 def _instance_norm():
     """Instance norm with its derivative written down.
 
-    ``dx = r (g - mean(g) - y mean(g y))`` for ``y = r (x - mean(x))``.  In single precision inside, and as precise as its input outside.
+    ``dx = r (g - mean(g) - y mean(g y))`` for ``y = r (x - mean(x))``.  In single
+    precision inside, and as precise as its input outside.
     """
     from tinygrad import Tensor
     from tinygrad.function import function

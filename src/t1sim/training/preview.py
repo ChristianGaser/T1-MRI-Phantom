@@ -117,21 +117,14 @@ def compare(settings: train.Settings, sources: list, split: str = "val", report=
     Returns:
         Source -> the :func:`~t1sim.training.train.summary` of its errors.
     """
-    from .export import networks_of
-
     task = tasks.TASKS[settings.task]
     files = train.spread([p for p, _ in bank.index(settings.bank, task.kind, split)], settings.cases)
     if not files:
         raise ValueError(f"no anatomies of the group {split!r} in {settings.bank}")
     out = {}
     for source in map(Path, sources):
-        source_file = source / "best.safetensors" if source.is_dir() else source
-        if source_file.is_file() and source_file.name in ("best.safetensors", "last.safetensors"):
-            found, _ = networks_of(source_file)
-            weights = [found[name] for name in task.networks]
-        else:
-            paths = [source / f"{name}.safetensors" for name in task.networks] if source.is_dir() else [source]
-            weights = [networks.read(path)[1] for path in paths]
+        found = train.weights_at(source, settings.task)
+        weights = [found[i] for i in sorted(found)]
         engine = Engine(task.network["arch"], weights[0], task.loss, settings.device)
         patches = None
         if settings.task == "patches":

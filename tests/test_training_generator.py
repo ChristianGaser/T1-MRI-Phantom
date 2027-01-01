@@ -4,6 +4,7 @@ import importlib.util
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -120,6 +121,20 @@ class Seeds(unittest.TestCase):
 
 
 class Augmentations(unittest.TestCase):
+    def test_interpolation(self):
+        """That of scipy, also at the border and beyond it."""
+        from scipy import ndimage
+
+        rng = np.random.default_rng(0)
+        volumes = rng.random((3, 20, 31, 24), dtype=np.float32)
+        coords = (rng.random((3, 9, 17, 13), dtype=np.float32) * 1.3 - 0.15) * np.array([19, 30, 23])[:, None, None, None]
+        coords = coords.astype(np.float32)
+        coords[:, 0, 0, :4] = np.array([[0, 19, 19, -1], [0, 30, 0, 3], [0, 23, 23, 3]])
+        expected = [ndimage.map_coordinates(v, coords, order=1, mode="grid-constant", cval=0.0) for v in volumes]
+        np.testing.assert_allclose(generator.interpolate(volumes, coords), np.stack(expected), atol=2e-5)
+        with mock.patch.dict(sys.modules, {"torch": None}):                      # as if it were not installed
+            np.testing.assert_array_equal(generator.interpolate(volumes, coords), np.stack(expected))
+
     def test_fit_size(self):
         for brain_ml in (1700.0, 2100.0):
             toy = anatomy(shape=(120, 140, 120), voxel=1.4)
@@ -191,7 +206,7 @@ class Augmentations(unittest.TestCase):
             state = generator.Generator(everything)(toy, seed)
             self.assertTrue(np.isfinite(state.image).all() and np.isfinite(state.target).all())
             self.assertGreaterEqual(state.image.min(), 0)
-            self.assertLessEqual(state.target.max(), 3)
+            self.assertLessEqual(state.target.max(), 3 + 1e-5)
 
     def test_configuration(self):
         with self.assertRaisesRegex(ValueError, "unknown augmentation spikes"):

@@ -172,12 +172,12 @@ def _parser() -> argparse.ArgumentParser:
             sub.add_argument("--limit", type=int, default=0, help="only this many scans, evenly from the list")
 
     def settings(sub, bank_needed=True):
-        sub.add_argument("--task", required=True, help="box, brain, coarse or patches")
+        sub.add_argument("--task", required=True, help="box, brain, coarse_half, coarse or patches")
         sub.add_argument("--bank", required=bank_needed, help="folder of the anatomies")
         sub.add_argument("--settings", metavar="JSON", help="settings of the run, the augmentations under 'config'")
         for name, kind, text in (
                 ("steps", int, "updates of the run; patches: volumes"), ("batch", int, "samples per update"),
-                ("lr", float, "largest learning rate"), ("init", str, "network file, or folder of them, to start from"),
+                ("lr", float, "largest learning rate"), ("init", str, "run or network file to start from"),
                 ("coarse", str, "patches: network file of the coarse network"),
                 ("per-volume", int, "patches: patches of one volume"),
                 ("seed", int, "seed of the run"), ("workers", int, "processes that make samples"),
