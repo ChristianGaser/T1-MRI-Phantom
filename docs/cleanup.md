@@ -2,7 +2,7 @@
 
 Part of the [documentation of t1sim](../README.md#documentation).
 
-The fractions are made from the intensity of the scan, so everything as bright as grey matter is grey matter in them. `t1sim.cleanup` finds three kinds of voxels for which that is wrong and corrects the ground truth. The image is not corrected: it is rendered from the fractions as they were, so a vessel stays bright in the simulated scan while the ground truth calls it CSF. That is what a segmentation has to get right, and what a validation should test.
+The fractions are made from the intensity of the scan, so everything as bright as grey matter is grey matter in them. `t1sim.cleanup` finds three kinds of voxels for which that is wrong and corrects the ground truth. The image is not corrected: it is rendered from the fractions as they were, so a vessel stays bright in the simulated scan while the ground truth calls it CSF. That is what a segmentation has to get right, and what a validation should test. White matter hyperintensities, which are grey matter by their intensity as well, have [a page of their own](lesions.md) and are left alone unless asked for.
 
 - [Options](#options)
 - [What is found](#what-is-found)
@@ -32,7 +32,7 @@ After a simulated [cortical thickness](anatomy.md#cortical-thickness) the cleanu
 **Blood vessels** become CSF. Two sources are combined:
 
 - CAT-Surface's detection (`cat_surf.vol_vessels`), the one T1Prep uses. It tells a vessel by an atlas of angiograms (`cat_angiogram`), brought onto the grid through the deformation, by the way from the voxel to the white matter through the tissue, by its brightness and by its label.
-- Voxels that are clearly brighter than white matter. LAS brings white matter to 3 everywhere, so a brain voxel above 3.5 is no brain tissue; such voxels are taken together with the voxels above 3.2 connected to them, outside the white matter body. The brightest of them, from 4 on, have no fractions at all before the cleanup (see [the front end](frontend.md#how-the-fractions-are-made)) and would be holes in the ground truth.
+- Voxels that are clearly brighter than white matter. LAS brings white matter to 3 everywhere, so a brain voxel above 3.5 is no brain tissue; such voxels are taken together with the voxels above 3.2 connected to them, outside the white matter body. White matter next to a large [hyperintensity](lesions.md) comes out of LAS as bright as that, so what is white matter by the atlas and lies more than 2 mm from any CSF is no vessel. In one brain of 78 years this rule keeps 3.2 ml of white matter that had become CSF; in three brains without lesions it changes 0.0 to 0.4 ml. The brightest of them, from 4 on, have no fractions at all before the cleanup (see [the front end](frontend.md#how-the-fractions-are-made)) and would be holes in the ground truth.
 
 **Dura** becomes CSF. It cannot be told from cortex by its shape or by its distance to the white matter. What differs is that the cortex hangs on the white matter while the dura lies beyond the subarachnoid CSF. The white matter is therefore grown through the tissue only, and grey matter it does not reach within `dura` mm is dura. The cerebellum and the deep grey matter are spared.
 

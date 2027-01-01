@@ -165,6 +165,19 @@ class TestBrightVessels(unittest.TestCase):
         self.assertEqual(int(found[self.spot].sum()), 0)
         self.assertEqual(int(found[~self.shell].sum()), 0)
 
+    def test_bright_white_matter_beside_a_lesion(self):
+        """A lesion leaves a strip of white matter below the cortex, and LAS makes it brighter than white matter."""
+        r, _ = _radius()
+        strip = (r >= 8) & (r < 11)
+        self.label[r < 8] = self.normalised[r < 8] = 2
+        self.normalised[strip] = 3.7
+        regions = np.where(r < 12, atlas.CEREBRAL_WM[0], 0).astype(np.uint8)
+        options = dict(vessels=True, dura=0, pve=False, vessel_atlas=np.zeros(self.label.shape, np.float32))
+        found = cleanup.detect(self.label, self.normalised, AFFINE, regions, **options)["vessels"]
+        self.assertEqual(int(found[strip].sum()), 0)
+        self.assertTrue(found[self.shell].all())                 # the vessel in the cortex is one still
+        self.assertGreater(int(self.detect()[strip].sum()), 100)  # without the atlas it is taken for one
+
     def test_the_cleaned_ground_truth_has_no_hole(self):
         fractions = np.zeros(self.label.shape + (3,), np.float32)
         for k in range(3):

@@ -11,6 +11,7 @@ Part of the [documentation of t1sim](../README.md#documentation).
 | `src/t1sim/unified.py` | The unified segmentation of cat-surf on the grid of the anatomy, and its setting |
 | `src/t1sim/atlas.py` | Atlases and other maps of the template space on the grid of the anatomy |
 | `src/t1sim/cleanup.py` | Vessels, dura and periventricular partial volume in the ground truth |
+| `src/t1sim/lesions.py` | White matter hyperintensities: finding and filling them |
 | `src/t1sim/anatomy.py` | Cortical thickness and atrophy |
 | `src/t1sim/synthesis.py` | The image of tissue fractions |
 | `src/t1sim/artefacts.py` | Contrast, bias field, voxel size, noise |
@@ -36,7 +37,7 @@ Part of the [documentation of t1sim](../README.md#documentation).
 | `cat_surf.vol_las` | cat-surf | `frontend` | Local intensity normalisation |
 | `cat_surf.vol_vessels` | cat-surf | `cleanup` | Vessel detection |
 | `t1prep.templates` (`folder`) | T1Prep | `atlas` | The folder of the templates and the atlases |
-| `cat_surf.vol_dilate_geodesic` | cat-surf | `cleanup` | Growth through the tissue |
+| `cat_surf.vol_dilate_geodesic` | cat-surf | `cleanup`, `lesions` | Growth through the tissue |
 | `cat_surf.vol_thickness_pbt` | cat-surf | `phantom` | Optional: a thickness measure to evaluate |
 | torch | torch | `kspace`, `anatomy` | FFT and resampling of the movement, deformations |
 | `t1prep.nn` (`architectures`, `backends`, `weights`, `network`) | T1Prep | `training` | The networks that are trained, and their files |

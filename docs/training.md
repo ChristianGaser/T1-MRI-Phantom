@@ -204,7 +204,7 @@ What is not solved:
 - **Scans on OpenNeuro are usually defaced.** A brain extraction trained on them has rarely seen a face. Add scans with faces of your own: `t1sim-train bank scan1.nii.gz scan2.nii.gz --bank data/bank`.
 - **The networks learn the front end.** The target is what CAT-Surface's segmentation reads from a T1w scan, with its view of the deep grey nuclei. That is meant to be so, and it means that a validation against the same front end favours them.
 - **Contrast-agnostic costs accuracy on T1w.** SynthSeg reached a Dice of 0.88 where networks trained on real T1w scans reached 0.91, on the training domain of the latter. By default 45% of the images are T1w here. If T1w is all that matters, raise their share, or keep the present networks for it.
-- **No lesions.** There are no white matter hyperintensities yet; [below](#adding-an-augmentation-or-a-tissue) is how to add them. SynthSeg lost 3.9 Dice points on scans with lesions without them.
+- **Only the lesions the scans have.** The bank finds their [white matter hyperintensities](lesions.md) and makes them a tissue of their own, so the networks see real lesions in every contrast and learn to call them white matter. Nothing adds more of them yet; [below](#adding-an-augmentation-or-a-tissue) is how to. SynthSeg lost 3.9 Dice points on scans with lesions without them.
 
 ## Contrasts
 
@@ -273,25 +273,24 @@ def spikes(state: State, rng, strength):
     state.image = np.maximum(sp_fft.irfftn(spectrum, s=state.image.shape), 0).astype(np.float32)
 ```
 
-A tissue needs an intensity in every family of contrasts, a value in the label map, and an augmentation that puts it into the anatomy. For white matter hyperintensities, in the settings:
-
-```json
-{"tissues": {"WMH": {"label": 3, "ranges": {"t1w": [0.55, 0.85], "t2w": [0.5, 0.95], "flair": [0.9, 1.2],
-                                            "pd": [0.7, 1.0], "random": [0.0, 1.0]}}},
- "config": {"lesions": {"p": 0.5}}}
-```
-
-and in `augment.py`:
+A tissue needs an intensity in every family of contrasts, a value in the label map, and an augmentation that puts it into the anatomy. White matter hyperintensities (`WMH`) have the first two already, because the bank finds those of the scans. To add others, in `augment.py`:
 
 ```python
-@register("lesions", stage="anatomy", p=0.0, ...)
+@register("lesions", stage="anatomy", p=0.5, ...)
 def lesions(state: State, rng, ...):
     share = ...                          # (X, Y, Z), 0 to 1: how much of the white matter of a voxel is lesion
     state.anatomy = state.anatomy.with_tissue("WMH", 3, share)
 ```
 
+Any other tissue gets its intensities in the settings, as `WMH` would for other ranges or a class of its own:
+
+```json
+{"tissues": {"WMH": {"label": 3, "ranges": {"t1w": [0.55, 0.85], "t2w": [0.5, 0.95], "flair": [0.9, 1.2],
+                                            "pd": [0.7, 1.0], "random": [0.0, 1.0]}}}}
+```
+
 - **`"label": 3`** teaches the networks to call a lesion white matter although it looks like grey matter. T1Prep can use such networks as they are.
-- **A class of its own** takes `"output": "tissues"`: the network then answers with a background and one class per tissue. That works for `coarse`, and T1Prep cannot use such a network yet.
+- **A class of its own** takes the tissue in the settings and `"output": "tissues"`: the network then answers with a background and one class per tissue. That works for `coarse`, and T1Prep cannot use such a network yet.
 
 `tests/test_training_generator.py` does both with a made-up lesion. `matlab/mri_simulate.m` has a model of white matter hyperintensities that could be ported.
 

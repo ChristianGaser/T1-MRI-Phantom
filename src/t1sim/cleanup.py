@@ -20,7 +20,10 @@ directly: LAS brings white matter to 3 everywhere, so a voxel well above that
 is no brain tissue.  Voxels above :data:`HYPER_SEED` are taken, together with
 the voxels above :data:`HYPER_GROW` that are connected to them, outside the
 white matter body.  Measured on that scan and on a scan without visible
-vessels, the seeds are 6.3 ml against 0.05 ml.
+vessels, the seeds are 6.3 ml against 0.05 ml.  White matter next to a large
+hyperintensity comes out of LAS as bright as a vessel: a strip between lesion
+and cortex, 3.2 ml in one brain of 78 years.  So what is white matter by the
+atlas and lies more than :data:`INSIDE` mm from any CSF is none.
 
 The brightest of these voxels have no label at all.  From an intensity of 4
 on, the decomposition of the front end gives a brain voxel neither tissue nor
@@ -62,6 +65,8 @@ _CSF, _GM, _WM = 0, 1, 2
 #: brain is a vessel, and above which a voxel connected to such a one is.
 HYPER_SEED = 3.5
 HYPER_GROW = 3.2
+#: How far in mm from any CSF white matter is no vessel, however bright.
+INSIDE = 2.0
 #: How often there is a vessel at a place: the map of T1Prep's templates.
 VESSEL_ATLAS = "cat_angiogram"
 #: Intensity from which on the front end gives a voxel no label and no fractions.
@@ -116,6 +121,8 @@ def detect(label: np.ndarray, normalised: np.ndarray, grid_affine: np.ndarray,
         norm = normalised[box]
         by_atlas, _ = cat_surf.vol_vessels(norm / 3, lab, vessel_atlas[box], tuple(float(v) for v in vx))
         body = erode(lab >= 2.5, 1.5, vx)                # hyperintense white matter is no vessel
+        # nor is white matter deep in the tissue: beside a lesion LAS makes it as bright as a vessel
+        body |= _in(regions, atlas.CEREBRAL_WM) & erode(lab > 1.5, INSIDE, vx) & (norm < NO_LABEL)
         # the image is 0 outside the brain, so every bright voxel is one of the brain
         seeds = (norm > HYPER_SEED) & ~body
         bright = cat_surf.vol_dilate_geodesic(seeds, region=(norm > HYPER_GROW) & ~body, iterations=4)
