@@ -134,6 +134,8 @@ Most brains on OpenNeuro are young and healthy. Of the 685 scans deepmriprep was
 - **Local gaps filled with CSF are left out, too**, because they point to an old infarct and not to atrophy. Every brain was brought into the space of the template. Two measures were compared with brains of the same age group (below 45, or from 45 on) and a similar amount of CSF, and with the other side of the same brain: the CSF around a place, and the width of the CSF space it lies in. Every scan of the list was then looked at in 12 slices. This took out 39 brains with a clear or doubtful gap or another abnormality, 46 more by the measure alone, and 6 for artefacts, bias or a cropped brain.
 - **Held out** are 49 scans of 12 datasets, with children, old people and atrophy among them. Datasets of one laboratory that may share people are on the same side.
 
+**Upgrading an existing bank:** Build this revised list into a new, empty bank directory using `t1sim-train bank --bank <new-directory>` with your usual scan and exclusion options, and use that directory for preview and training. Reusing the old directory does not update completed anatomies' splits or remove scans excluded from the new list, so it can mix training and validation datasets.
+
 What the list does not have:
 
 - **Dementia is rare.** OpenNeuro has T1w scans of two people with a diagnosis of Alzheimer's disease; one is in the list, with 9 people with mild cognitive impairment. The atrophy is mostly that of old age, Parkinson's disease and ataxia. Scans of your own close the gap: `t1sim-train bank <scans> --bank data/bank --exclude <your validation data>`.
