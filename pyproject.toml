@@ -1,5 +1,5 @@
 [build-system]
-requires      = ["setuptools>=61", "wheel"]
+requires      = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,7 +9,7 @@ description = "Simulated T1-weighted MR images with a known ground truth"
 authors = [
     { name = "Christian Gaser" },
 ]
-license = {file = "LICENSE"}
+license = "GPL-2.0-only"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
