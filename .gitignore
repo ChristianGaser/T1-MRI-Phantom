@@ -7,4 +7,5 @@
 .refact
 __pycache__/
 data
+runs
 *.egg-info/
